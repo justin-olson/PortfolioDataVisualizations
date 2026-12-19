@@ -1,0 +1,165 @@
+import math
+
+import numpy as np
+import pytest
+from fastapi.testclient import TestClient
+
+from app.main import create_app
+from app.portfolio import PortfolioInputError, validate_portfolio
+
+client = TestClient(create_app())
+
+BASE = [
+    {"ticker": "DEMO-BROAD", "weight": 0.40},
+    {"ticker": "DEMO-TECHA", "weight": 0.20},
+    {"ticker": "DEMO-TECHB", "weight": 0.20},
+    {"ticker": "DEMO-BOND", "weight": 0.15},
+    {"ticker": "DEMO-SMALL", "weight": 0.05},
+]
+
+
+def post(body):
+    return client.post("/api/portfolio/analyze", json=body)
+
+
+def test_health_reports_demo():
+    j = client.get("/api/health").json()
+    assert j["status"] == "ok" and j["demo"] is True
+
+
+def test_analyze_fixture_response_is_labeled_and_consistent():
+    r = post({"holdings": BASE})
+    assert r.status_code == 200
+    j = r.json()
+    assert j["data"]["demo"] is True and "Demo data" in j["data"]["label"]
+    assert j["model"]["status"] == "historical"
+    assert j["model"]["note"] == "Historical estimate, not a forecast."
+    assert j["data"]["observations"] == 252 and j["data"]["scheduled_returns"] == 252
+    assert j["data"]["last_completed_session"] == "2026-12-18"
+    assert j["symbols"] == [h["ticker"] for h in BASE]
+
+    S = np.array(j["covariance_annualized"])
+    w = np.array([h["weight"] for h in BASE])
+    b = j["baseline"]
+    assert b["volatility"] == pytest.approx(math.sqrt(w @ S @ w), rel=1e-12)
+    rc = [h["risk_contribution"] for h in b["holdings"]]
+    assert sum(rc) == pytest.approx(b["volatility"], rel=1e-12)
+    assert sum(h["risk_contribution_fraction"] for h in b["holdings"]) == pytest.approx(1.0, rel=1e-12)
+    for i, h in enumerate(b["holdings"]):
+        assert h["standalone_volatility"] == pytest.approx(math.sqrt(S[i, i]), rel=1e-12)
+    ranked = b["ranking_by_risk_contribution"]
+    by = {h["ticker"]: h["risk_contribution"] for h in b["holdings"]}
+    assert [by[t] for t in ranked] == sorted(by.values(), reverse=True)
+    assert b["largest_positive_contributor"] == ranked[0]
+    corr = np.array(j["correlation"], dtype=float)
+    assert np.allclose(np.diag(corr), 1.0) and np.allclose(corr, corr.T)
+
+
+def test_order_of_holdings_does_not_change_results():
+    a = post({"holdings": BASE}).json()
+    b = post({"holdings": BASE[::-1]}).json()
+    assert a["baseline"]["volatility"] == pytest.approx(b["baseline"]["volatility"], rel=1e-12)
+    ra = {h["ticker"]: h["risk_contribution"] for h in a["baseline"]["holdings"]}
+    rb = {h["ticker"]: h["risk_contribution"] for h in b["baseline"]["holdings"]}
+    for t in ra:
+        assert ra[t] == pytest.approx(rb[t], rel=1e-10)
+
+
+def test_unchanged_scenario_has_exact_zero_delta():
+    j = post({"holdings": BASE, "scenario": {"holdings": BASE[::-1]}}).json()
+    assert j["scenario"]["volatility_change"] == 0.0
+    assert all(v == 0.0 for v in j["scenario"]["risk_contribution_change"].values())
+
+
+def test_scenario_uses_same_matrix_and_leaves_baseline_unchanged():
+    alone = post({"holdings": BASE}).json()
+    scen = [dict(h) for h in BASE]
+    scen[1]["weight"], scen[3]["weight"] = 0.05, 0.30
+    j = post({"holdings": BASE, "scenario": {"holdings": scen}}).json()
+    assert j["baseline"] == alone["baseline"]
+    S = np.array(j["covariance_annualized"])
+    ws = np.array([h["weight"] for h in scen])
+    assert j["scenario"]["volatility"] == pytest.approx(math.sqrt(ws @ S @ ws), rel=1e-12)
+    assert j["scenario"]["volatility_change"] == pytest.approx(
+        j["scenario"]["volatility"] - j["baseline"]["volatility"], abs=1e-15
+    )
+    assert j["scenario"]["volatility_change"] < 0
+
+
+def test_scenario_must_match_universe():
+    r = post({"holdings": BASE, "scenario": {"holdings": BASE[:-1] + [{"ticker": "DEMO-GOLD", "weight": 0.05}]}})
+    assert r.status_code == 422
+    assert r.json()["error"]["issues"][0]["code"] == "scenario_universe"
+
+
+def test_single_holding_suppresses_pairwise():
+    j = post({"holdings": [{"ticker": "DEMO-BROAD", "weight": 1.0}]}).json()
+    assert j["correlation"] is None and j["correlation_unavailable_reason"]
+    h = j["baseline"]["holdings"][0]
+    assert h["risk_contribution_fraction"] == pytest.approx(1.0)
+    assert j["baseline"]["volatility"] == pytest.approx(h["standalone_volatility"], rel=1e-12)
+
+
+def test_bad_tickers_named_for_remove_and_rerun():
+    r = post({"holdings": BASE[:3] + [
+        {"ticker": "DEMO-NEWFUND", "weight": 0.05},
+        {"ticker": "DEMO-EURO", "weight": 0.05},
+        {"ticker": "nosuch", "weight": 0.1},
+    ]})
+    assert r.status_code == 422
+    err = r.json()["error"]
+    assert err["code"] == "data_unavailable"
+    got = {(i["symbol"], i["code"]) for i in err["issues"]}
+    assert got == {
+        ("DEMO-NEWFUND", "insufficient_history"),
+        ("DEMO-EURO", "unsupported_currency"),
+        ("NOSUCH", "unknown_symbol"),
+    }
+    assert all(i["remediation"] for i in err["issues"])
+
+
+@pytest.mark.parametrize(
+    "holdings,code",
+    [
+        ([{"ticker": "DEMO-BROAD", "weight": 0.5}, {"ticker": "DEMO-BOND", "weight": 0.4}], "weight_sum"),
+        ([{"ticker": "DEMO-BROAD", "weight": 1.2}, {"ticker": "DEMO-BOND", "weight": -0.2}], "negative_weight"),
+        ([{"ticker": "DEMO-BROAD", "weight": 0.5}, {"ticker": "demo-broad", "weight": 0.5}], "duplicate_symbol"),
+        ([{"ticker": "BAD TICKER", "weight": 1.0}], "invalid_symbol"),
+    ],
+)
+def test_portfolio_input_errors(holdings, code):
+    r = post({"holdings": holdings})
+    assert r.status_code == 422
+    assert code in {i["code"] for i in r.json()["error"]["issues"]}
+
+
+def test_too_many_holdings_rejected():
+    r = post({"holdings": [{"ticker": f"T{i}", "weight": 1 / 21} for i in range(21)]})
+    assert r.status_code == 422
+
+
+def test_weight_sum_tolerance():
+    validate_portfolio([("A", 0.3333), ("B", 0.3333), ("C", 0.3334)])
+    validate_portfolio([("A", 0.5), ("B", 0.50009)])
+    with pytest.raises(PortfolioInputError):
+        validate_portfolio([("A", 0.5), ("B", 0.5002)])
+    with pytest.raises(PortfolioInputError):
+        validate_portfolio([("A", float("nan")), ("B", 1.0)])
+
+
+def test_zero_weight_holding_kept_not_dropped():
+    h = [dict(x) for x in BASE]
+    h[0]["weight"], h[1]["weight"] = 0.0, 0.6
+    j = post({"holdings": h}).json()
+    assert len(j["baseline"]["holdings"]) == 5
+    assert j["baseline"]["holdings"][0]["risk_contribution"] == 0.0
+
+
+def test_naive_as_of_and_unknown_model_rejected():
+    assert post({"holdings": BASE, "as_of": "2026-12-18T18:00:00"}).status_code == 422
+    assert post({"holdings": BASE, "model": "garch"}).status_code == 422
+
+
+def test_explicit_as_of_before_cutoff_uses_previous_session():
+    j = post({"holdings": BASE, "as_of": "2026-12-18T16:00:00-05:00"}).json()
+    assert j["data"]["last_completed_session"] == "2026-12-17"
