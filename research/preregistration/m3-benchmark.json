@@ -1,0 +1,93 @@
+{
+  "id": "m3-covariance-benchmark",
+  "version": 1,
+  "frozen_on": "2026-12-20",
+  "frozen_before_any_forecast_or_loss": true,
+  "spec": "docs/portfolio-risk-explorer-spec.md v0.3.1 section 6 and Appendix A",
+  "human_readable": "docs/research/m3-preregistration.md",
+
+  "data": {
+    "provider": "yfinance",
+    "provider_version": "1.9.0",
+    "download_settings": {"interval": "1d", "auto_adjust": true, "actions": false, "repair": false, "back_adjust": false},
+    "price_field": "Close (split- and dividend-adjusted because auto_adjust=true)",
+    "download_start": "2003-01-01",
+    "download_end_inclusive": "2025-12-31",
+    "pre_policy_cleaning": "Rows whose adjusted close is NaN are dropped before the production data policy runs (they carry no price; a dropped row on a scheduled session is then a missing close). Every other row, including any non-NaN price on a non-session date, is passed to the production policy unchanged.",
+    "raw_data_committed": false
+  },
+
+  "panel": {
+    "symbols": ["SPY", "EFA", "IWM", "QQQ", "XLK", "XLF", "XLE", "XLV", "XLP",
+                "AAPL", "MSFT", "JPM", "XOM", "JNJ", "AGG", "IEF", "TLT", "GLD"],
+    "groups": ["diversified_equity", "concentrated_equity", "stock_bond", "multi_asset"],
+    "portfolios": [
+      {"id": "DE1", "group": "diversified_equity", "label": "US/international equity blend",
+       "weights": {"SPY": 0.60, "EFA": 0.25, "IWM": 0.15}},
+      {"id": "DE2", "group": "diversified_equity", "label": "Equal-weight sector ETFs",
+       "weights": {"XLK": 0.20, "XLF": 0.20, "XLE": 0.20, "XLV": 0.20, "XLP": 0.20}},
+      {"id": "CE1", "group": "concentrated_equity", "label": "Mega-cap tech tilt",
+       "weights": {"AAPL": 0.35, "MSFT": 0.35, "QQQ": 0.30}},
+      {"id": "CE2", "group": "concentrated_equity", "label": "Five single stocks",
+       "weights": {"AAPL": 0.20, "MSFT": 0.20, "JPM": 0.20, "XOM": 0.20, "JNJ": 0.20}},
+      {"id": "SB1", "group": "stock_bond", "label": "60/40",
+       "weights": {"SPY": 0.60, "AGG": 0.40}},
+      {"id": "SB2", "group": "stock_bond", "label": "Growth equity plus long Treasuries",
+       "weights": {"QQQ": 0.50, "TLT": 0.50}},
+      {"id": "MA1", "group": "multi_asset", "label": "Balanced multi-asset",
+       "weights": {"SPY": 0.30, "EFA": 0.15, "TLT": 0.20, "IEF": 0.15, "GLD": 0.20}},
+      {"id": "MA2", "group": "multi_asset", "label": "Diversified multi-asset with energy and gold",
+       "weights": {"SPY": 0.25, "EFA": 0.10, "IWM": 0.05, "AGG": 0.30, "GLD": 0.15, "XLE": 0.15}}
+    ]
+  },
+
+  "estimation": {
+    "window_returns": 252,
+    "min_common_returns": 240,
+    "data_policy": "backend/app/data_policy.build_return_window, applied per portfolio on that portfolio's symbols, as-of 18:00 America/New_York on the origin session",
+    "models": {
+      "M0": "backend/app/risk.sample_covariance (centered, denominator n-1) of the aligned window, held constant over the horizon",
+      "M1": "EWMA, lambda = 0.94. Initialize with risk.sample_covariance (centered, n-1) of the first 20 retained returns of the window; then C = lambda*C + (1-lambda) r r' for each remaining retained return in date order, with r NOT demeaned (zero-mean recursion). Dropped (non-complete-case) sessions get no update. Final C held constant over the horizon.",
+      "M2": "sklearn.covariance.ledoit_wolf(X, assume_centered=False) on the aligned window: centered, maximum-likelihood (denominator n) empirical covariance shrunk toward mu*I with mu = trace/p, Ledoit-Wolf (2004) optimal intensity. scikit-learn 1.10.0."
+    },
+    "forecast": "f = w' C w (daily variance units)",
+    "no_tuning": "lambda, window, horizon and initialization are fixed; nothing is tuned in the primary test"
+  },
+
+  "walk_forward": {
+    "horizon_sessions": 21,
+    "calendar": "backend/app/calendar (us-equity-sessions-2026.1)",
+    "origin_grid": "Target blocks are consecutive, non-overlapping runs of 21 scheduled sessions, anchored so that one block starts on 2023-01-03 and blocks tile forward and backward from it. The origin of a block is the scheduled session immediately before its first session; the forecast uses data up to and including the origin close only.",
+    "development": {"first_origin_on_or_after": "2005-12-01", "last_target_session_on_or_before": "2022-12-30"},
+    "holdout": {"first_target_session_on_or_after": "2023-01-03", "last_target_session_on_or_before": "2025-12-31",
+                "rationale": "Most recent three complete calendar years (2023-2025). 2026 sessions are not used; they are reserved as fresh observations.",
+                "expected_grid_origins": 35, "minimum_matched_origins": 30},
+    "origin_inclusion": "An origin is matched only if, for every portfolio, (a) the production data policy accepts the 252-return window and (b) all 21 target returns (origin close through last target close) are finite for every symbol in that portfolio. If any portfolio fails, the origin is excluded for all portfolios and listed with reasons. Blocks crossing the development/holdout boundary cannot occur on this grid.",
+    "target": "y = (1/21) * sum over the 21 target sessions of (w' r_t)^2, daily simple returns, fixed weights each day (daily variance units)"
+  },
+
+  "evaluation": {
+    "loss": "QLIKE L(f, y) = log(f) + y / f, requires f > 0 and y >= 0",
+    "paired_difference": "Delta = L(candidate) - L(M0); per origin, average equally over the 8 portfolios; then average over matched origins. Negative = improvement.",
+    "calibration_ratio": "sum of f / sum of y over all matched (origin, portfolio) pairs",
+    "development_selection": "Among M1 and M2, a model is eligible if its development mean Delta <= -0.02 and its development calibration ratio is in [0.80, 1.25]. If both are eligible, select the one with lower development mean QLIKE (equivalently lower mean Delta). If neither is eligible, the candidate is none and M0 is retained.",
+    "holdout_promotion_all_required": [
+      "at least 30 matched non-overlapping holdout origins",
+      "holdout mean paired Delta <= -0.02",
+      "upper endpoint of the one-sided 95% block-bootstrap interval for mean Delta < 0",
+      "holdout calibration ratio in [0.80, 1.25]",
+      "no group has mean Delta > +0.05 (group Delta: per origin average over the group's portfolios, then average over matched origins)"
+    ],
+    "bootstrap": {"method": "moving-block bootstrap over the ordered per-origin Delta series; blocks of 3 contiguous origins drawn uniformly from the n-2 overlapping start positions; ceil(n/3) blocks concatenated and truncated to n; statistic = mean; upper endpoint = 95th percentile of the replicate means",
+                  "block_length": 3, "replicates": 10000, "seed": 2026, "rng": "numpy.random.default_rng"},
+    "on_failure": "M0 remains the default. No second candidate and no tuning on this holdout. Report failed criteria. A new candidate needs a fresh holdout (for example 2026 onward) or prospective observations.",
+    "secondary": ["forecast MSE", "calibration ratio and mean QLIKE by group", "mean predicted vs realized annualized volatility", "excluded origins with reasons", "runtime"]
+  },
+
+  "known_limitations": [
+    "Survivorship and hindsight: the panel is liquid, long-lived securities chosen in 2026, including single stocks that are known to have survived and grown.",
+    "Adjusted closes from yfinance are back-adjusted with later corporate actions; returns are ratios and unaffected in expectation, but the download is a snapshot that can be revised.",
+    "Daily squared returns are a noisy proxy for latent variance.",
+    "Eight portfolios and about 35 holdout origins give limited power; overlapping holdings make portfolios dependent."
+  ]
+}

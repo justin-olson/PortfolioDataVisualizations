@@ -4,6 +4,10 @@ __pycache__/
 .venv/
 .pytest_cache/
 backend/.cache/
+
+# Research
+research/.cache/
+
 # Frontend
 node_modules/
 corr-app/dist/
