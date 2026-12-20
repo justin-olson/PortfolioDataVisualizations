@@ -5,6 +5,25 @@ import { formatPct, formatPp, normalizeWeights, parsePct, totalIsValid, totalPct
 // highlighted as a changed contributor. Display only.
 const CHANGE_HIGHLIGHT = 0.0025;
 
+// One forecast cell: undefined = scenario not computed yet (a dash); null =
+// computed, but no forecast for these weights (the reason is shown below).
+function ForecastCell({ value, format }) {
+  if (value === undefined) {
+    return (
+      <td className="compare-value">
+        –<span className="compare-sub">{'\u00a0'}</span>
+      </td>
+    );
+  }
+  if (value === null) return <td className="compare-value unavailable">Not available</td>;
+  return (
+    <td className="compare-value">
+      {format(value.horizon_volatility)}
+      <span className="compare-sub">{format(value.annualized_volatility)}</span>
+    </td>
+  );
+}
+
 // Weight-only comparison: same tickers, same covariance, same window. The
 // baseline is never modified; the scenario is a separate copy of the weights.
 export default function WhatIf({
@@ -34,14 +53,20 @@ export default function WhatIf({
   const delta = scen?.volatility_change;
   const show = Boolean(scen) && valid;
   // Forecast row: current always; scenario and change only with a valid scenario.
-  const fc =
-    forecastModel && baseline.forecast
-      ? {
-          base: baseline.forecast,
-          scen: show ? scen.forecast : null,
-          change: show ? scen.forecast_change : null,
-        }
-      : null;
+  const fc = forecastModel
+    ? {
+        base: baseline.forecast,
+        scen: show ? scen.forecast : undefined,
+        change: show ? scen.forecast_change : undefined,
+      }
+    : null;
+  const unavailable = fc
+    ? [
+        !fc.base && `Current: ${baseline.forecast_unavailable_reason}`,
+        show && !fc.scen && `Scenario: ${scen.forecast_unavailable_reason}`,
+      ].filter(Boolean)
+    : [];
+  const scenScope = fc && show && fc.scen ? (scen.forecast_scope_notes ?? []) : [];
 
   // Default target for the remainder: the largest other holding.
   const others = symbols.filter((s) => s !== lastEdited);
@@ -108,23 +133,33 @@ export default function WhatIf({
                   {forecastModel.label}
                   <span className="compare-sub">with annualized equivalent</span>
                 </th>
-                <td className="compare-value">
-                  {formatPct(fc.base.horizon_volatility)}
-                  <span className="compare-sub">{formatPct(fc.base.annualized_volatility)}</span>
-                </td>
-                <td className="compare-value">
-                  {fc.scen ? formatPct(fc.scen.horizon_volatility) : '–'}
-                  <span className="compare-sub">{fc.scen ? formatPct(fc.scen.annualized_volatility) : '\u00a0'}</span>
-                </td>
-                <td className="compare-value">
-                  {fc.change ? formatPp(fc.change.horizon_volatility) : '–'}
-                  <span className="compare-sub">{fc.change ? formatPp(fc.change.annualized_volatility) : '\u00a0'}</span>
-                </td>
+                <ForecastCell value={fc.base} format={formatPct} />
+                <ForecastCell value={fc.scen} format={formatPct} />
+                <ForecastCell value={fc.change} format={formatPp} />
               </tr>
             )}
           </tbody>
         </table>
         {pending && valid && <span className="hint">Updating…</span>}
+        {(unavailable.length > 0 || scenScope.length > 0) && (
+          <div className="compare-notes">
+            {unavailable.map((u) => (
+              <p key={u} className="hint">
+                {u}
+              </p>
+            ))}
+            {scenScope.length > 0 && (
+              <div className="scope-notes">
+                <span>Scenario forecast, outside what the benchmark tested:</span>
+                <ul>
+                  {scenScope.map((n) => (
+                    <li key={n}>{n}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </div>
+        )}
       </div>
       {!valid && (
         <div className="whatif-tools" role="status">

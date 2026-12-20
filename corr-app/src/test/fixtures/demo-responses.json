@@ -40,9 +40,6 @@
     "Volatility can change abruptly; a forecast is not a guarantee."
    ]
   },
-  "forecast_scope_notes": [
-   "5 of 5 holdings were not among the benchmark's 18 securities."
-  ],
   "data": {
    "provider": "fixture-synthetic-v1",
    "demo": true,
@@ -203,7 +200,11 @@
     "horizon_volatility": 0.06634626381762668,
     "annualized_volatility": 0.22983019964899615
    },
-   "forecast_unavailable_reason": null
+   "forecast_unavailable_reason": null,
+   "forecast_scope_notes": [
+    "The benchmark tested 8 fixed portfolios; this combination of holdings and weights is not one of them.",
+    "5 of its 5 holdings are not among the benchmark's 18 securities."
+   ]
   },
   "scenario": null,
   "warnings": [
@@ -251,9 +252,6 @@
     "Volatility can change abruptly; a forecast is not a guarantee."
    ]
   },
-  "forecast_scope_notes": [
-   "5 of 5 holdings were not among the benchmark's 18 securities."
-  ],
   "data": {
    "provider": "fixture-synthetic-v1",
    "demo": true,
@@ -414,7 +412,11 @@
     "horizon_volatility": 0.06634626381762668,
     "annualized_volatility": 0.22983019964899615
    },
-   "forecast_unavailable_reason": null
+   "forecast_unavailable_reason": null,
+   "forecast_scope_notes": [
+    "The benchmark tested 8 fixed portfolios; this combination of holdings and weights is not one of them.",
+    "5 of its 5 holdings are not among the benchmark's 18 securities."
+   ]
   },
   "scenario": {
    "volatility": 0.15207855352667418,
@@ -479,6 +481,10 @@
     "annualized_volatility": 0.18034086170868466
    },
    "forecast_unavailable_reason": null,
+   "forecast_scope_notes": [
+    "The benchmark tested 8 fixed portfolios; this combination of holdings and weights is not one of them.",
+    "5 of its 5 holdings are not among the benchmark's 18 securities."
+   ],
    "forecast_change": {
     "horizon_volatility": -0.014286341290927602,
     "annualized_volatility": -0.04948933794031149

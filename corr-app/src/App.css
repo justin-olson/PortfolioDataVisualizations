@@ -399,6 +399,13 @@ thead th {
   white-space: nowrap;
 }
 
+.compare-table .compare-value.unavailable {
+  white-space: normal;
+  font-size: 0.85rem;
+  font-weight: 400;
+  color: var(--text-secondary);
+}
+
 @media (max-width: 700px) {
   .compare-table th,
   .compare-table td {
@@ -595,9 +602,18 @@ thead th {
 
 .compare {
   display: flex;
-  gap: 32px;
+  flex-wrap: wrap;
+  gap: 4px 32px;
   align-items: flex-end;
   margin: 6px 0 12px;
+}
+
+.compare-notes {
+  flex-basis: 100%;
+}
+
+.compare-notes .hint {
+  margin: 2px 0;
 }
 
 .compare-value {

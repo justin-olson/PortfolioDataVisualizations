@@ -2,8 +2,9 @@ import { formatPct } from '../weights.js';
 
 // The validated forward estimate (milestone 3), kept visually and verbally
 // separate from the historical figure: its own label, units and status.
-function Forecast({ model, block, scopeNotes = [] }) {
+function Forecast({ model, block }) {
   const fc = block.forecast;
+  const scopeNotes = block.forecast_scope_notes ?? [];
   return (
     <div className="forecast" role="group" aria-labelledby="forecast-label">
       <div className="hero-label" id="forecast-label">
@@ -60,7 +61,7 @@ export default function Summary({ result, stale }) {
             <div className="hero-note">{model.note}</div>
           </div>
           {result.forecast_model && (
-            <Forecast model={result.forecast_model} block={baseline} scopeNotes={result.forecast_scope_notes} />
+            <Forecast model={result.forecast_model} block={baseline} />
           )}
         </div>
         <dl className="facts">
