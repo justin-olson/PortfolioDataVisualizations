@@ -2,6 +2,7 @@ import { formatPct } from '../weights.js';
 
 export default function Summary({ result, stale }) {
   const { model, data, baseline, warnings } = result;
+  const top = baseline.holdings.find((h) => h.ticker === baseline.largest_positive_contributor);
   return (
     <section className="panel summary" aria-labelledby="summary-h">
       {data.demo && (
@@ -26,7 +27,16 @@ export default function Summary({ result, stale }) {
         <dl className="facts">
           <div>
             <dt>Largest risk contributor</dt>
-            <dd>{baseline.largest_positive_contributor ?? '–'}</dd>
+            <dd>
+              {top ? (
+                <>
+                  <strong>{top.ticker}</strong>: {formatPct(top.risk_contribution_fraction)} of risk on{' '}
+                  {formatPct(top.weight)} of capital
+                </>
+              ) : (
+                '–'
+              )}
+            </dd>
           </div>
           <div>
             <dt>Data through</dt>
@@ -41,10 +51,12 @@ export default function Summary({ result, stale }) {
                 `; ${data.dropped_dates.length} dropped for missing prices`}
             </dd>
           </div>
-          <div>
-            <dt>Source</dt>
-            <dd>{data.label}</dd>
-          </div>
+          {!data.demo && (
+            <div>
+              <dt>Source</dt>
+              <dd>{data.label}</dd>
+            </div>
+          )}
         </dl>
       </div>
       {warnings.length > 0 && (

@@ -51,6 +51,18 @@ export default function App() {
   const [scenWeights, setScenWeights] = useState({});
   const [scen, setScen] = useState({ key: null, result: null, error: null });
   const lookupSeq = useRef({});
+  const resultsRef = useRef(null);
+  const [scrollToResults, setScrollToResults] = useState(false);
+
+  // On narrow screens the results sit below the form: bring them into view.
+  useEffect(() => {
+    if (!scrollToResults || !resultsRef.current) return;
+    setScrollToResults(false);
+    if (window.matchMedia?.('(max-width: 900px)').matches) {
+      resultsRef.current.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+      resultsRef.current.focus?.({ preventScroll: true });
+    }
+  }, [scrollToResults]);
 
   useEffect(() => {
     const ctl = new AbortController();
@@ -80,6 +92,7 @@ export default function App() {
       setSelected(null);
       setScenWeights(Object.fromEntries(rowsToRun.map((r) => [norm(r.ticker), String(r.weight).trim()])));
       setScen({ key: null, result: null, error: null });
+      setScrollToResults(true);
     } catch (e) {
       setAnalysis(null);
       setError(toErrorState(e, holdings.map((h) => h.ticker)));
@@ -152,7 +165,13 @@ export default function App() {
           ...l,
           [t]: res.valid
             ? { state: 'ok', name: res.name || t, source }
-            : { state: 'error', reason: res.issues[0]?.reason || 'Not available.', source },
+            : {
+                state: 'error',
+                reason: [res.issues[0]?.reason || 'Not available.', res.issues[0]?.remediation]
+                  .filter(Boolean)
+                  .join(' '),
+                source,
+              },
         }));
       })
       .catch((e) => {
@@ -165,13 +184,34 @@ export default function App() {
     setRows((rs) => rs.filter((r) => r.id !== id));
   }
 
-  function removeSymbolAndRerun(sym) {
-    const remaining = rows.filter((r) => norm(r.ticker) !== sym);
+  // Remove holdings named in the error. Other issues stay listed; rerun only
+  // when nothing else is wrong and the remaining weights still total 100%.
+  function removeSymbols(syms) {
+    const drop = new Set(syms);
+    const remaining = rows.filter((r) => !drop.has(norm(r.ticker)));
     setRows(remaining);
-    setError(null);
-    if (remaining.length && totalIsValid(remaining.map((r) => parsePct(r.weight)))) {
+    const left = (error?.issues || []).filter((i) => !drop.has(i.symbol));
+    const valid = remaining.length > 0 && totalIsValid(remaining.map((r) => parsePct(r.weight)));
+    if (left.length === 0 && valid) {
+      setError(null);
       runAnalysis(remaining, source);
+      return;
     }
+    const total = remaining.reduce((a, r) => a + (parsePct(r.weight) || 0), 0);
+    setError({
+      ...error,
+      issues: left,
+      removable: (error?.removable || []).filter((s) => !drop.has(s)),
+      note: [
+        `Removed ${syms.join(', ')}.`,
+        !valid && remaining.length > 0
+          ? `Weights now total ${total.toFixed(2)}%. Edit them or use Scale to 100%, then analyze again.`
+          : null,
+        left.length > 0 ? 'The holdings below still need attention.' : null,
+      ]
+        .filter(Boolean)
+        .join(' '),
+    });
   }
 
   function equalWeight() {
@@ -244,13 +284,15 @@ export default function App() {
             onAnalyze={() => runAnalysis(rows, source)}
             busy={busy}
             source={source}
+            hasResult={Boolean(result)}
+            stale={stale}
           />
           <p className="hint disclaimer">
             Examples are demonstrations, not investment suggestions. Nothing here is a recommendation to buy or sell.
           </p>
         </div>
         <div className="main">
-          <Issues error={error} onRemove={removeSymbolAndRerun} />
+          <Issues error={error} onRemove={removeSymbols} />
           {!result && !error && (
             <section className="panel empty">
               <p>
@@ -259,13 +301,14 @@ export default function App() {
             </section>
           )}
           {result && (
-            <>
+            <div className={`results ${stale ? 'is-stale' : ''}`}>
               {revised && (
                 <p className="banner stale" role="status">
                   Prices were revised by the data provider since your first analysis. The current figures use the
                   updated data for both portfolios.
                 </p>
               )}
+              <div ref={resultsRef} tabIndex={-1} className="results-anchor" aria-label="Results" />
               <Summary result={result} stale={stale} />
               <RiskTable block={result.baseline} selected={selected} onSelect={setSelected} />
               <Heatmap
@@ -281,6 +324,7 @@ export default function App() {
                 symbols={result.symbols}
                 weights={scenWeights}
                 onChange={setScenWeights}
+                disabled={stale}
                 onReset={() =>
                   setScenWeights(
                     Object.fromEntries(result.baseline.holdings.map((h) => [h.ticker, String(+(h.weight * 100).toFixed(6))])),
@@ -291,7 +335,7 @@ export default function App() {
                 error={scen.key === scenKey ? scen.error : null}
               />
               <Methodology result={result} />
-            </>
+            </div>
           )}
         </div>
       </main>

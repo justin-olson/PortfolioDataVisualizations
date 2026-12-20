@@ -6,8 +6,9 @@
   --text-primary: #191919;
   --text-secondary: #666666;
   --accent: #1b64be;
+  --accent-contrast: #ffffff;
   --series-weight: #257de0;
-  --series-risk: #f47230;
+  --series-risk: #e2621f;
   --good: #006c10;
   --bad: #c02f30;
   --warn-bg: #fff4d6;
@@ -25,6 +26,7 @@
     --text-primary: #efefef;
     --text-secondary: #9c9c9c;
     --accent: #6aabf1;
+    --accent-contrast: #111111;
     --series-weight: #338ced;
     --series-risk: #e76624;
     --good: #53c556;
@@ -139,7 +141,7 @@ button.primary {
   margin-top: 12px;
   background: var(--accent);
   border-color: var(--accent);
-  color: #ffffff;
+  color: var(--accent-contrast);
   font-weight: 600;
   padding: 8px 12px;
 }
@@ -246,6 +248,9 @@ thead th {
 }
 
 .source {
+  flex-wrap: wrap;
+  max-width: 100%;
+  box-sizing: border-box;
   border: 1px solid var(--border);
   border-radius: 8px;
   padding: 4px 10px 6px;
@@ -397,7 +402,7 @@ thead th {
 .bar-track::before {
   content: '';
   position: absolute;
-  left: 50%;
+  left: var(--zero, 0%);
   top: -2px;
   bottom: -2px;
   border-left: 1px solid var(--text-secondary);
@@ -555,4 +560,95 @@ thead th {
 
 .risk-table input.num {
   width: 90px;
+}
+
+@media (max-width: 700px) {
+  .bars-col {
+    display: none;
+  }
+
+  .legend {
+    display: none;
+  }
+}
+
+.results {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  transition: opacity 0.15s;
+}
+
+.results.is-stale > .panel:not(.summary) {
+  opacity: 0.55;
+}
+
+.results-anchor {
+  outline: none;
+  height: 0;
+}
+
+.blockers {
+  margin: 8px 0 0;
+  padding-left: 18px;
+  font-size: 0.82rem;
+  color: var(--bad);
+}
+
+.issues .note {
+  margin: 0 0 8px;
+  font-weight: 600;
+}
+
+.issues > button {
+  margin-top: 4px;
+}
+
+.source label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+
+.changed {
+  font-weight: 700;
+}
+
+.whatif-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  font-size: 0.85rem;
+  margin: 0 0 10px;
+}
+
+.whatif-tools select {
+  font: inherit;
+}
+
+.pair-detail .pair-head {
+  display: flex;
+  gap: 12px;
+  align-items: baseline;
+}
+
+.cell:focus {
+  outline: none;
+}
+
+.cell:focus rect,
+.cell.pinned rect {
+  stroke: var(--text-primary);
+  stroke-width: 2;
+}
+
+.axis-button:focus-visible text {
+  text-decoration: underline;
+  fill: var(--accent);
+}
+
+.scale-zero {
+  margin-left: 8px;
 }

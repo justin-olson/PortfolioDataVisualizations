@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import App, { SCENARIO_DEBOUNCE_MS } from './App.jsx';
 import fixtures from './test/fixtures/demo-responses.json';
+import { formatPp } from './weights.js';
 
 // Deterministic smoke test: the API is mocked with responses recorded from
 // the backend's synthetic fixture (no network, no market data).
@@ -101,9 +102,49 @@ describe('App', () => {
     await screen.findByText(/DEMO-EURO is priced in EUR/);
     expect(screen.getByText(/DEMO-NEWFUND has insufficient available history/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Remove DEMO-EURO' }));
-    // Remaining weights total 75%, so nothing reruns until the user fixes them.
+    // Remaining weights total 75%, so nothing reruns until the user fixes them,
+    // and the other failing holding stays listed.
     expect(screen.getByText(/75.00% \(must be 100%\)/)).toBeInTheDocument();
+    expect(screen.getByText(/Weights now total 75.00%/)).toBeInTheDocument();
     expect(screen.queryByText(/DEMO-EURO is priced in EUR/)).not.toBeInTheDocument();
+    expect(screen.getByText(/DEMO-NEWFUND has insufficient available history/)).toBeInTheDocument();
+    expect(calls.filter((c) => c.url === '/api/portfolio/analyze')).toHaveLength(1);
+  });
+
+  it('offers removing all unavailable holdings at once', async () => {
+    render(<App />);
+    await waitFor(() => expect(screen.getByLabelText('Demo (synthetic)')).toBeChecked());
+    fireEvent.click(screen.getByText('+ Add holding'));
+    const set = (i, t, w) => {
+      fireEvent.change(screen.getByLabelText(`Ticker ${i}`), { target: { value: t } });
+      fireEvent.change(screen.getAllByLabelText(/^Weight for/)[i - 1], { target: { value: w } });
+    };
+    set(1, 'DEMO-BROAD', '100');
+    set(2, 'DEMO-NEWFUND', '0');
+    set(3, 'DEMO-EURO', '0');
+    fireEvent.click(screen.getByRole('button', { name: 'Analyze risk' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Remove all 2 unavailable holdings' }));
+    // Weights still total 100%, so it reruns straight away.
+    await waitFor(() => expect(calls.filter((c) => c.url === '/api/portfolio/analyze')).toHaveLength(2));
+    expect(calls.filter((c) => c.url === '/api/portfolio/analyze')[1].body.holdings).toEqual([
+      { ticker: 'DEMO-BROAD', weight: 1 },
+    ]);
+  });
+
+  it('heatmap cells are reachable by keyboard and select a holding', async () => {
+    await loadExampleAndAnalyze();
+    const first = fixtures.analyze.baseline.ranking_by_risk_contribution[0];
+    const cell = screen.getByRole('gridcell', { name: new RegExp(`^${first} and ${first}:`) });
+    expect(cell).toHaveAttribute('tabindex', '0');
+    cell.focus();
+    fireEvent.keyDown(cell, { key: 'ArrowRight' });
+    const second = fixtures.analyze.baseline.ranking_by_risk_contribution[1];
+    const next = screen.getByRole('gridcell', { name: new RegExp(`^${first} and ${second}:`) });
+    expect(next).toHaveFocus();
+    fireEvent.keyDown(next, { key: 'Enter' });
+    expect(screen.getByRole('button', { name: 'Clear selection' })).toBeInTheDocument();
+    fireEvent.keyDown(next, { key: 'Escape' });
+    expect(screen.queryByRole('button', { name: 'Clear selection' })).not.toBeInTheDocument();
   });
 
   it('what-if sends a weight-only scenario on the same window and keeps the baseline', async () => {
@@ -121,7 +162,7 @@ describe('App', () => {
     expect(req.as_of).toBe(fixtures.analyze.data.as_of);
     expect(req.holdings.map((h) => h.weight)).toEqual(fixtures.analyze.baseline.holdings.map((h) => h.weight));
     expect(req.scenario.holdings.find((h) => h.ticker === 'DEMO-TECHA').weight).toBeCloseTo(0.05, 12);
-    const delta = fixtures.scenario.scenario.volatility_change * 100;
-    await screen.findByText(`${delta > 0 ? '+' : ''}${delta.toFixed(2)} pp`);
+    const delta = formatPp(fixtures.scenario.scenario.volatility_change);
+    expect((await screen.findAllByText(delta)).length).toBeGreaterThan(0);
   });
 });

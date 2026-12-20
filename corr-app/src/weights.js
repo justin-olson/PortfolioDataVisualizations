@@ -67,15 +67,21 @@ export function toFraction(pct) {
   return pct / 100; // never rounded: the server sees exactly what was entered
 }
 
+const MINUS = '\u2212';
+
+function signedFixed(v, digits, plus) {
+  const s = Math.abs(v).toFixed(digits);
+  if (Number(s) === 0) return (0).toFixed(digits);
+  if (v < 0) return `${MINUS}${s}`;
+  return plus ? `+${s}` : s;
+}
+
 export function formatPct(fraction, digits = 1) {
   if (fraction === null || fraction === undefined || !Number.isFinite(fraction)) return '–';
-  return `${(fraction * 100).toFixed(digits)}%`;
+  return `${signedFixed(fraction * 100, digits, false)}%`;
 }
 
 export function formatPp(fraction, digits = 2, signed = true) {
   if (fraction === null || fraction === undefined || !Number.isFinite(fraction)) return '–';
-  const v = fraction * 100;
-  const s = v.toFixed(digits);
-  const zero = Number(s) === 0;
-  return `${signed && v > 0 && !zero ? '+' : ''}${zero ? (0).toFixed(digits) : s} pp`;
+  return `${signedFixed(fraction * 100, digits, signed)} pp`;
 }

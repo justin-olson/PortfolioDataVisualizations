@@ -28,6 +28,8 @@ export default function PortfolioBuilder({
   onAnalyze,
   busy,
   source,
+  hasResult,
+  stale,
 }) {
   const values = rows.map((r) => parsePct(r.weight));
   const problems = weightProblems(values);
@@ -36,7 +38,17 @@ export default function PortfolioBuilder({
   const duplicates = new Set(tickers.filter((t, i) => t && tickers.indexOf(t) !== i));
   const emptyTicker = tickers.some((t) => !t);
   const validTotal = totalIsValid(values);
-  const canAnalyze = rows.length > 0 && !emptyTicker && duplicates.size === 0 && validTotal && !busy;
+  const touched = rows.some((r) => String(r.weight).trim() !== '');
+  const blockers = [];
+  if (rows.length === 0) blockers.push('Add at least one holding.');
+  rows.forEach((r, i) => {
+    if (!tickers[i]) blockers.push(`Row ${i + 1} needs a ticker.`);
+  });
+  if (duplicates.size) blockers.push(`${[...duplicates].join(', ')} is listed more than once.`);
+  if (problems.length) blockers.push('Fix the weights marked above.');
+  else if (rows.length && !validTotal) blockers.push(`Weights total ${total.toFixed(2)}%; they must total 100%.`);
+  const canAnalyze = blockers.length === 0 && !busy;
+  const label = busy ? 'Analyzing…' : hasResult && stale ? 'Re-analyze' : 'Analyze risk';
 
   return (
     <section className="panel builder" aria-labelledby="builder-h">
@@ -86,7 +98,6 @@ export default function PortfolioBuilder({
                     className="num"
                     inputMode="decimal"
                     value={r.weight}
-                    placeholder="0"
                     onChange={(e) => onChangeRow(r.id, { weight: e.target.value })}
                   />
                   {wProblem && r.weight !== '' && <span className="lookup bad">⚠ {wProblem.reason}</span>}
@@ -108,8 +119,8 @@ export default function PortfolioBuilder({
         <tfoot>
           <tr>
             <th scope="row">Total</th>
-            <td className={`num total ${validTotal ? 'ok' : 'bad'}`} aria-live="polite">
-              {total.toFixed(2)}%{!validTotal && rows.length > 0 && ' (must be 100%)'}
+            <td className={`num total ${validTotal ? 'ok' : touched ? 'bad' : ''}`} aria-live="polite">
+              {total.toFixed(2)}%{!validTotal && touched && ' (must be 100%)'}
             </td>
             <td />
           </tr>
@@ -126,9 +137,27 @@ export default function PortfolioBuilder({
           Scale to 100%
         </button>
       </div>
-      <button type="button" className="primary" onClick={onAnalyze} disabled={!canAnalyze}>
-        {busy ? 'Analyzing…' : 'Analyze risk'}
+      <button
+        type="button"
+        className="primary"
+        onClick={onAnalyze}
+        disabled={!canAnalyze}
+        aria-describedby={blockers.length ? 'analyze-blockers' : undefined}
+      >
+        {label}
       </button>
+      {blockers.length > 0 && touched && (
+        <ul id="analyze-blockers" className="blockers">
+          {blockers.map((b) => (
+            <li key={b}>{b}</li>
+          ))}
+        </ul>
+      )}
+      {blockers.length > 0 && !touched && (
+        <p id="analyze-blockers" className="hint">
+          Enter tickers and weights, or load the example.
+        </p>
+      )}
     </section>
   );
 }

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   equalWeights,
+  formatPct,
   formatPp,
   normalizeWeights,
   parsePct,
@@ -51,7 +52,8 @@ describe('weights', () => {
 
   it('formats signed percentage points', () => {
     expect(formatPp(0.0123)).toBe('+1.23 pp');
-    expect(formatPp(-0.0123)).toBe('-1.23 pp');
+    expect(formatPp(-0.0123)).toBe('\u22121.23 pp');
+    expect(formatPct(-0.01)).toBe('\u22121.0%');
     expect(formatPp(0)).toBe('0.00 pp');
     expect(formatPp(-0.00001)).toBe('0.00 pp');
   });

@@ -1,21 +1,24 @@
 import { formatPct, formatPp } from '../weights.js';
 
-// Weight vs share of risk, side by side on one shared percent axis. Negative
-// risk shares extend left of zero. Numbers are in the table, so the bars are
-// a visual summary, never the only encoding.
-function Bars({ weight, share, scale }) {
-  const w = Math.max(0, weight) * scale;
-  const s = share === null ? 0 : share * scale;
+// Weight vs share of risk on one shared percent axis. The zero line sits at
+// `zero` (a fraction of the track); space left of it exists only when some
+// holding has a negative risk share. Numbers are in the table, so the bars
+// are a visual summary, never the only encoding.
+function Bars({ weight, share, pos, zero }) {
+  const w = Math.max(0, weight) * pos;
+  const s = share === null ? 0 : share * pos;
+  const z = `${zero * 100}%`;
   return (
     <div className="bars" aria-hidden="true">
-      <div className="bar-track">
-        <div className="bar weight" style={{ left: '50%', width: `${w / 2}%` }} />
+      <div className="bar-track" style={{ '--zero': z }}>
+        <div className="bar weight" style={{ left: z, width: `${w}%` }} />
       </div>
-      <div className="bar-track">
-        {share !== null && (
+      <div className="bar-track" style={{ '--zero': z }}>
+        {share !== null && s >= 0 && <div className="bar risk" style={{ left: z, width: `${s}%` }} />}
+        {share !== null && s < 0 && (
           <div
-            className={`bar risk ${s < 0 ? 'neg' : ''}`}
-            style={s >= 0 ? { left: '50%', width: `${s / 2}%` } : { right: '50%', width: `${-s / 2}%` }}
+            className="bar risk neg"
+            style={{ right: `${(1 - zero) * 100}%`, width: `min(max(${-s}%, 3px), ${zero * 100}%)` }}
           />
         )}
       </div>
@@ -26,11 +29,13 @@ function Bars({ weight, share, scale }) {
 export default function RiskTable({ block, selected, onSelect }) {
   const byTicker = Object.fromEntries(block.holdings.map((h) => [h.ticker, h]));
   const ordered = block.ranking_by_risk_contribution.map((t) => byTicker[t]);
-  const maxVal = Math.max(
-    ...block.holdings.map((h) => Math.max(h.weight, Math.abs(h.risk_contribution_fraction ?? 0))),
+  const posMax = Math.max(
+    ...block.holdings.map((h) => Math.max(h.weight, h.risk_contribution_fraction ?? 0)),
     1e-9,
   );
-  const scale = 100 / maxVal;
+  const negMax = Math.max(0, ...block.holdings.map((h) => -(h.risk_contribution_fraction ?? 0)));
+  const zero = negMax > 0 ? Math.min(0.4, Math.max(0.08, negMax / (negMax + posMax))) : 0;
+  const pos = ((1 - zero) * 100) / posMax; // percent of track per unit of positive value
   return (
     <section className="panel" aria-labelledby="risk-h">
       <h2 id="risk-h">Where the risk comes from</h2>
@@ -46,6 +51,7 @@ export default function RiskTable({ block, selected, onSelect }) {
           <i className="swatch risk" /> Share of risk
         </span>
       </div>
+      <div className="scroll-x">
       <table className="risk-table">
         <thead>
           <tr>
@@ -57,7 +63,7 @@ export default function RiskTable({ block, selected, onSelect }) {
               Standalone volatility
             </th>
             <th scope="col" className="num">
-              Contribution to volatility
+              Contribution to volatility (pp)
             </th>
             <th scope="col" className="num">
               Share of risk
@@ -86,7 +92,7 @@ export default function RiskTable({ block, selected, onSelect }) {
                 {formatPct(h.risk_contribution_fraction)}
               </td>
               <td className="bars-col">
-                <Bars weight={h.weight} share={h.risk_contribution_fraction} scale={scale} />
+                <Bars weight={h.weight} share={h.risk_contribution_fraction} pos={pos} zero={zero} />
               </td>
             </tr>
           ))}
@@ -96,12 +102,13 @@ export default function RiskTable({ block, selected, onSelect }) {
             <th scope="row">Total</th>
             <td className="num">100%</td>
             <td />
-            <td className="num">{formatPp(block.volatility, 2, false)}</td>
+            <td className="num">= {formatPct(block.volatility, 2)} volatility</td>
             <td className="num">{block.contribution_fraction_unavailable_reason ? '–' : '100%'}</td>
             <td />
           </tr>
         </tfoot>
       </table>
+      </div>
       {block.contribution_fraction_unavailable_reason && (
         <p className="hint">{block.contribution_fraction_unavailable_reason}</p>
       )}
