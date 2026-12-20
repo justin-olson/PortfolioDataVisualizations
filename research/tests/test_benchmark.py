@@ -57,6 +57,27 @@ def test_m0_is_production_estimator():
     assert np.array_equal(m0_sample(x), sample_covariance(x))
 
 
+def test_m1_is_the_production_forecast_estimator():
+    # The product's forecast (app.risk.ewma_covariance) must be exactly the
+    # estimator that passed the holdout, with the pre-registered parameters.
+    from app.risk import EWMA_INIT_RETURNS, EWMA_LAMBDA, FORECAST_HORIZON_SESSIONS, ewma_covariance
+
+    x = RNG.standard_normal((252, 4)) * 0.01
+    assert np.array_equal(m1_ewma(x), ewma_covariance(x))
+    assert (EWMA_LAMBDA, EWMA_INIT_RETURNS) == (0.94, 20)
+    assert FORECAST_HORIZON_SESSIONS == PRE.raw["walk_forward"]["horizon_sessions"]
+
+
+def test_product_forecast_scope_matches_preregistered_panel():
+    # The app tells users when a portfolio is outside what was tested; its copy
+    # of the panel must match the frozen pre-registration.
+    from app.analysis import BENCHMARK_MAX_HOLDINGS, BENCHMARK_MIN_HOLDINGS, BENCHMARK_SYMBOLS
+
+    assert BENCHMARK_SYMBOLS == set(PRE.symbols)
+    sizes = [len(p.symbols) for p in PRE.portfolios]
+    assert (BENCHMARK_MIN_HOLDINGS, BENCHMARK_MAX_HOLDINGS) == (min(sizes), max(sizes))
+
+
 def test_m1_recursion_by_hand():
     x = RNG.standard_normal((30, 3)) * 0.01
     c = sample_covariance(x[:20])  # centered n-1 seed

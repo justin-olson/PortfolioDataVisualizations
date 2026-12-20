@@ -1,7 +1,9 @@
 """Pure risk calculations: returns, covariance, correlation, attribution.
 
-All reported risk outputs derive from one annualized covariance matrix S.
-Nothing here rounds, normalizes weights, or drops holdings.
+All historical risk outputs (volatility, attribution, correlation) derive from
+one annualized covariance matrix S. The forward forecast is a separate,
+separately labeled estimate on the same return window; it covers portfolio
+volatility only. Nothing here rounds, normalizes weights, or drops holdings.
 
 Definitions (spec Appendix A):
     daily simple return  r_t = P_t / P_{t-1} - 1
@@ -11,6 +13,12 @@ Definitions (spec Appendix A):
     standalone vol_i     = sqrt(S_ii)
     RC_i                 = w_i (S w)_i / sigma_p      (sum_i RC_i = sigma_p)
     fraction_i           = RC_i / sigma_p             (sum_i fraction_i = 1)
+
+Forward forecast (milestone 3, promoted M1; docs/research/m3-results.md):
+    C_H                  EWMA daily covariance, held constant over H = 21 sessions
+    f                    = w' C_H w                   (daily variance)
+    21-session vol       = sqrt(H f)
+    annualized equiv.    = sqrt(252 f)
 """
 
 from __future__ import annotations
@@ -174,3 +182,64 @@ def portfolio_risk_from_returns(weights: np.ndarray, returns: np.ndarray) -> Por
     marginal = scale * (centered.T @ p)
     standalone = np.sqrt(np.clip(np.diag(S), 0.0, None))
     return _attribute(w, marginal, scale * float(p @ p), standalone)
+
+
+# Promoted forecast model (M1). Fixed by the milestone 3 pre-registration;
+# changing any of these needs a new pre-registration and a fresh holdout.
+EWMA_LAMBDA = 0.94
+EWMA_INIT_RETURNS = 20
+FORECAST_HORIZON_SESSIONS = 21
+
+
+def ewma_covariance(
+    returns: np.ndarray, lam: float = EWMA_LAMBDA, init: int = EWMA_INIT_RETURNS
+) -> np.ndarray:
+    """EWMA daily covariance: the benchmark's M1, used by the product forecast.
+
+    Mean convention (pre-registered): the seed is the centered n-1 sample
+    covariance of the first ``init`` retained returns; every later update is
+    zero-mean, C <- lam*C + (1-lam) r r' with r not demeaned. Only retained
+    (complete-case) returns update the estimate, so a dropped session gets no
+    update. ``research/benchmark/models.py`` calls this function, so the
+    product runs exactly the estimator that passed the holdout.
+    """
+    r = np.asarray(returns, dtype=float)
+    if r.ndim != 2 or r.shape[0] <= init:
+        raise RiskInputError(f"EWMA needs more than {init} returns")
+    if not np.all(np.isfinite(r)):
+        raise RiskInputError("returns must be complete-case and finite")
+    cov = sample_covariance(r[:init])
+    for row in r[init:]:
+        cov = lam * cov + (1.0 - lam) * np.outer(row, row)
+    return (cov + cov.T) / 2.0
+
+
+@dataclass(frozen=True)
+class VolatilityForecast:
+    daily_variance: float  # f = w' C w
+    horizon_sessions: int
+    horizon_volatility: float  # sqrt(H f), not annualized
+    annualized_volatility: float  # sqrt(252 f)
+
+
+def forecast_volatility(
+    weights: np.ndarray, daily_cov: np.ndarray, horizon: int = FORECAST_HORIZON_SESSIONS
+) -> VolatilityForecast | None:
+    """Portfolio volatility forecast from a daily covariance held over ``horizon``.
+
+    Returns None when f is not finite and positive: the benchmark treats such
+    a forecast as invalid, so the product shows no number instead of a zero.
+    """
+    C = np.asarray(daily_cov, dtype=float)
+    w = np.asarray(weights, dtype=float)
+    _check_weights(w, C.shape[0] if C.ndim == 2 else -1)
+    check_covariance(C)
+    f = float(w @ C @ w)  # same expression as the benchmark's forecast_variance
+    if not np.isfinite(f) or f <= 0.0:
+        return None
+    return VolatilityForecast(
+        daily_variance=f,
+        horizon_sessions=horizon,
+        horizon_volatility=float(np.sqrt(horizon * f)),
+        annualized_volatility=float(np.sqrt(TRADING_DAYS_PER_YEAR * f)),
+    )

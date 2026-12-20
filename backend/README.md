@@ -49,6 +49,14 @@ curl -s localhost:8000/api/portfolio/analyze -H 'Content-Type: application/json'
 
 Any request can set `"source": "demo"` to use the fixture regardless of the default.
 
+Every number in `model`, `covariance_annualized`, `correlation` and the per-holding contributions comes from the historical sample covariance. The response also carries a separately labeled **forward forecast**, the EWMA model (λ = 0.94) that passed the milestone 3 holdout ([results](../docs/research/m3-results.md)), computed on the same return window:
+
+- `forecast_model`: id, `status: "validated"`, horizon (21 trading days), estimator, evidence and limitations.
+- `baseline.forecast` (and `scenario.forecast`): `daily_variance` f = wᵀCw, `horizon_volatility` √(21f) (not annualized) and `annualized_volatility` √(252f). It is `null`, with `forecast_unavailable_reason` set, when f is not positive. `scenario.forecast_change` holds the differences.
+- `forecast_scope_notes`: plain statements of how the portfolio differs from what the benchmark tested (holding count outside 2–6, holdings outside its 18 securities).
+
+The forecast covers portfolio volatility only: no per-holding forecast attribution or forecast correlations are reported, because the benchmark did not test them.
+
 Symbol lookup applies the same rules as the analysis to a single ticker:
 
 ```bash

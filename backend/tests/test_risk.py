@@ -228,3 +228,62 @@ def test_returns_path_matches_matrix_path():
     # Known-answer through the returns path.
     h = portfolio_risk_from_returns(np.array([0.5, 0.5]), HAND)
     assert h.volatility == pytest.approx(math.sqrt(0.0336), rel=1e-12)
+
+
+# --- Forward forecast (promoted M1 EWMA; docs/research/m3-results.md) -------
+
+
+def test_ewma_recursion_by_hand():
+    from app.risk import ewma_covariance
+
+    # Seed on the first 4 rows (the HAND sample covariance), then two
+    # zero-mean updates with lambda 0.9.
+    extra = np.array([[0.03, -0.02], [-0.01, 0.01]])
+    r = np.vstack([HAND, extra])
+    c = np.array([[500e-6 / 3, 100e-6], [100e-6, 500e-6 / 3]])
+    for row in extra:
+        c = 0.9 * c + 0.1 * np.outer(row, row)
+    np.testing.assert_allclose(ewma_covariance(r, lam=0.9, init=4), c, rtol=0, atol=1e-18)
+
+
+def test_ewma_defaults_are_the_preregistered_values():
+    from app.risk import EWMA_INIT_RETURNS, EWMA_LAMBDA, FORECAST_HORIZON_SESSIONS
+
+    assert (EWMA_LAMBDA, EWMA_INIT_RETURNS, FORECAST_HORIZON_SESSIONS) == (0.94, 20, 21)
+
+
+def test_ewma_updates_are_not_demeaned_and_need_more_than_seed():
+    from app.risk import ewma_covariance
+
+    x = np.random.default_rng(5).normal(0, 0.01, (60, 2))
+    assert not np.allclose(ewma_covariance(x), ewma_covariance(x + 0.01))
+    with pytest.raises(RiskInputError):
+        ewma_covariance(x[:20])
+    bad = x.copy()
+    bad[30, 1] = np.nan
+    with pytest.raises(RiskInputError):
+        ewma_covariance(bad)
+
+
+def test_forecast_scales_one_daily_variance():
+    from app.risk import forecast_volatility
+
+    C = np.array([[1e-4, 2e-5], [2e-5, 4e-4]])
+    w = np.array([0.5, 0.5])
+    f = w @ C @ w
+    fc = forecast_volatility(w, C)
+    assert fc.daily_variance == f and fc.horizon_sessions == 21
+    assert fc.horizon_volatility == pytest.approx(math.sqrt(21 * f), rel=1e-15)
+    assert fc.annualized_volatility == pytest.approx(math.sqrt(252 * f), rel=1e-15)
+    # The 21-day value is the annualized one scaled by sqrt(21/252).
+    assert fc.horizon_volatility == pytest.approx(fc.annualized_volatility * math.sqrt(21 / 252), rel=1e-12)
+
+
+def test_forecast_unavailable_for_zero_variance_and_rejects_bad_input():
+    from app.risk import forecast_volatility
+
+    assert forecast_volatility(np.array([1.0, 0.0]), np.array([[0.0, 0.0], [0.0, 1e-4]])) is None
+    with pytest.raises(RiskInputError):
+        forecast_volatility(np.array([0.5, 0.5, 0.0]), np.eye(2))
+    with pytest.raises(RiskInputError):
+        forecast_volatility(np.array([0.5, 0.5]), np.array([[1e-4, 2e-4], [2e-4, 1e-4]]))  # not PSD

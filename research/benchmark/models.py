@@ -9,10 +9,7 @@ from __future__ import annotations
 import numpy as np
 from sklearn.covariance import ledoit_wolf
 
-from app.risk import check_covariance, sample_covariance
-
-EWMA_LAMBDA = 0.94
-EWMA_INIT_RETURNS = 20
+from app.risk import EWMA_INIT_RETURNS, EWMA_LAMBDA, check_covariance, ewma_covariance, sample_covariance
 
 
 def m0_sample(returns: np.ndarray) -> np.ndarray:
@@ -21,21 +18,16 @@ def m0_sample(returns: np.ndarray) -> np.ndarray:
 
 
 def m1_ewma(returns: np.ndarray, lam: float = EWMA_LAMBDA, init: int = EWMA_INIT_RETURNS) -> np.ndarray:
-    """EWMA covariance.
+    """EWMA covariance: the production ``app.risk.ewma_covariance``.
 
     Mean convention (pre-registered): the seed is the production centered n-1
     sample covariance of the first ``init`` retained returns; every later
     update is zero-mean, C <- lam*C + (1-lam) r r' with r not demeaned. Only
     retained (complete-case) returns update the estimate, so a dropped
-    session gets no update.
+    session gets no update. The code moved to the backend after M1 was
+    promoted, unchanged, so the product serves the estimator that was tested.
     """
-    r = np.asarray(returns, dtype=float)
-    if r.ndim != 2 or r.shape[0] <= init:
-        raise ValueError(f"EWMA needs more than {init} returns")
-    cov = sample_covariance(r[:init])
-    for row in r[init:]:
-        cov = lam * cov + (1.0 - lam) * np.outer(row, row)
-    return (cov + cov.T) / 2.0
+    return ewma_covariance(returns, lam, init)
 
 
 def m2_ledoit_wolf(returns: np.ndarray) -> np.ndarray:

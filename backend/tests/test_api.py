@@ -222,3 +222,74 @@ def test_extreme_as_of_is_structured_422(as_of):
     r = post({"holdings": BASE, "as_of": as_of})
     assert r.status_code == 422
     assert r.json()["error"]["issues"][0]["code"] == "unsupported_as_of"
+
+
+# --- Forward forecast ---------------------------------------------------------
+
+
+def _fixture_window(symbols):
+    from app.analysis import load_window
+
+    p = FixtureProvider()
+    return load_window(p, symbols, p.default_as_of())[1]
+
+
+def test_forecast_is_labeled_separately_and_uses_the_same_window():
+    from app.risk import ewma_covariance
+
+    j = post({"holdings": BASE}).json()
+    fm = j["forecast_model"]
+    assert fm["status"] == "validated" and fm["horizon_sessions"] == 21 and fm["lambda"] == 0.94
+    assert fm["label"] != j["model"]["label"]
+    assert fm["evidence"]["document"] == "docs/research/m3-results.md" and fm["limitations"]
+    # The historical model and its outputs are untouched by the forecast.
+    assert j["model"]["id"] == "historical-sample-252" and j["model"]["note"] == "Historical estimate, not a forecast."
+
+    window = _fixture_window([h["ticker"] for h in BASE])
+    C = ewma_covariance(window.returns)
+    w = np.array([h["weight"] for h in BASE])
+    fc = j["baseline"]["forecast"]
+    assert j["baseline"]["forecast_unavailable_reason"] is None
+    assert fc["daily_variance"] == pytest.approx(w @ C @ w, rel=1e-12)
+    assert fc["horizon_volatility"] == pytest.approx(math.sqrt(21 * fc["daily_variance"]), rel=1e-12)
+    assert fc["annualized_volatility"] == pytest.approx(math.sqrt(252 * fc["daily_variance"]), rel=1e-12)
+
+
+def test_forecast_does_not_depend_on_holding_order():
+    a = post({"holdings": BASE}).json()["baseline"]["forecast"]
+    b = post({"holdings": BASE[::-1]}).json()["baseline"]["forecast"]
+    assert a["annualized_volatility"] == pytest.approx(b["annualized_volatility"], rel=1e-12)
+
+
+def test_scenario_forecast_uses_same_matrix_and_unchanged_weights_give_zero_change():
+    same = post({"holdings": BASE, "scenario": {"holdings": BASE[::-1]}}).json()["scenario"]
+    assert same["forecast_change"] == {"horizon_volatility": 0.0, "annualized_volatility": 0.0}
+
+    from app.risk import ewma_covariance
+
+    scen = [dict(h) for h in BASE]
+    scen[1]["weight"], scen[3]["weight"] = 0.05, 0.30
+    j = post({"holdings": BASE, "scenario": {"holdings": scen}}).json()
+    assert j["baseline"] == post({"holdings": BASE}).json()["baseline"]
+    C = ewma_covariance(_fixture_window([h["ticker"] for h in BASE]).returns)
+    ws = np.array([h["weight"] for h in scen])
+    s = j["scenario"]
+    assert s["forecast"]["daily_variance"] == pytest.approx(ws @ C @ ws, rel=1e-12)
+    assert s["forecast_change"]["annualized_volatility"] == pytest.approx(
+        s["forecast"]["annualized_volatility"] - j["baseline"]["forecast"]["annualized_volatility"], abs=1e-15
+    )
+
+
+def test_forecast_scope_notes_say_how_the_portfolio_differs_from_the_benchmark():
+    j = post({"holdings": BASE}).json()
+    assert j["forecast_scope_notes"] == ["5 of 5 holdings were not among the benchmark's 18 securities."]
+    one = post({"holdings": [{"ticker": "DEMO-BROAD", "weight": 1.0}]}).json()
+    assert one["forecast_scope_notes"][0] == "The benchmark tested portfolios of 2 to 6 holdings; this one has 1."
+    assert one["baseline"]["forecast"]["annualized_volatility"] > 0
+
+
+def test_forecast_scope_notes_empty_inside_tested_scope():
+    from app.analysis import _forecast_scope_notes
+
+    assert _forecast_scope_notes(["SPY", "AGG"]) == []
+    assert len(_forecast_scope_notes(["SPY", "EFA", "IWM", "AGG", "GLD", "XLE", "TLT"])) == 1
