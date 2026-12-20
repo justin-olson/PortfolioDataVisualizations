@@ -20,10 +20,15 @@ from dataclasses import dataclass
 import numpy as np
 
 TRADING_DAYS_PER_YEAR = 252
-# At or below this portfolio volatility (annualized, as a fraction) percentage
-# contributions are reported as null. Signed contributions are still reported
-# whenever volatility is positive.
+# Percentage contributions are reported as null when portfolio volatility is
+# at or below max(VOLATILITY_EPSILON, RELATIVE_VOLATILITY_EPSILON * gross),
+# where gross = sum_i |w_i| * standalone_vol_i (the volatility with no
+# diversification). The relative term makes the cutoff scale-aware, so a
+# nearly hedged portfolio whose remaining volatility is rounding noise does not
+# get meaningless shares. Signed contributions are still reported whenever
+# volatility is positive.
 VOLATILITY_EPSILON = 1e-12
+RELATIVE_VOLATILITY_EPSILON = 1e-10
 # Variances at or below this (annualized) make correlation undefined.
 VARIANCE_EPSILON = 1e-20
 # Eigenvalue tolerance, relative to the largest absolute eigenvalue, when
@@ -113,25 +118,59 @@ class PortfolioRisk:
     risk_contribution_fraction: np.ndarray | None  # sums to 1; None if vol ~ 0
 
 
-def portfolio_risk(weights: np.ndarray, annual_cov: np.ndarray) -> PortfolioRisk:
-    """Portfolio volatility and signed Euler risk attribution under one matrix."""
-    w = np.asarray(weights, dtype=float)
-    S = np.asarray(annual_cov, dtype=float)
-    if w.ndim != 1 or S.shape != (w.size, w.size):
+def _check_weights(w: np.ndarray, n: int) -> None:
+    if w.ndim != 1 or w.size != n:
         raise RiskInputError("weights and covariance dimensions do not match")
     if not np.all(np.isfinite(w)):
         raise RiskInputError("weights must be finite")
-    check_covariance(S)
 
-    marginal = S @ w
-    variance = float(w @ marginal)
+
+def _attribute(w: np.ndarray, marginal: np.ndarray, variance: float, standalone: np.ndarray) -> PortfolioRisk:
     # PSD within tolerance can still give a tiny negative quadratic form.
-    variance = max(variance, 0.0)
-    vol = float(np.sqrt(variance))
-    standalone = np.sqrt(np.clip(np.diag(S), 0.0, None))
-
+    vol = float(np.sqrt(max(variance, 0.0)))
     if vol == 0.0:
         return PortfolioRisk(w, vol, standalone, np.zeros_like(w), None)
     rc = w * marginal / vol
-    frac = None if vol <= VOLATILITY_EPSILON else rc / vol
-    return PortfolioRisk(w, vol, standalone, rc, frac)
+    gross = float(np.abs(w) @ standalone)
+    negligible = vol <= max(VOLATILITY_EPSILON, RELATIVE_VOLATILITY_EPSILON * gross)
+    return PortfolioRisk(w, vol, standalone, rc, None if negligible else rc / vol)
+
+
+def portfolio_risk(weights: np.ndarray, annual_cov: np.ndarray) -> PortfolioRisk:
+    """Portfolio volatility and signed Euler risk attribution from a given matrix.
+
+    Evaluating w'Sw on a precomputed matrix loses precision to cancellation for
+    nearly hedged portfolios; prefer ``portfolio_risk_from_returns`` when the
+    returns behind S are available.
+    """
+    w = np.asarray(weights, dtype=float)
+    S = np.asarray(annual_cov, dtype=float)
+    _check_weights(w, S.shape[0] if S.ndim == 2 else -1)
+    check_covariance(S)
+    marginal = S @ w
+    standalone = np.sqrt(np.clip(np.diag(S), 0.0, None))
+    return _attribute(w, marginal, float(w @ marginal), standalone)
+
+
+def portfolio_risk_from_returns(weights: np.ndarray, returns: np.ndarray) -> PortfolioRisk:
+    """Same quantities as ``portfolio_risk(w, 252 * sample_covariance(R))``.
+
+    Computed from the centered portfolio return series p = R_c w instead of the
+    quadratic form, so offsetting holdings cancel in the returns themselves:
+        variance   = 252 * p'p / (n-1)
+        (S w)_i    = 252 * R_c[:, i]'p / (n-1)
+    Mathematically identical to the matrix route, numerically much more stable
+    for nearly hedged portfolios. Use the same returns for every portfolio
+    compared, so all results still derive from one covariance estimate.
+    """
+    R = np.asarray(returns, dtype=float)
+    S = annualize_covariance(sample_covariance(R))  # also validates R
+    w = np.asarray(weights, dtype=float)
+    _check_weights(w, R.shape[1])
+    check_covariance(S)
+    centered = R - R.mean(axis=0)
+    scale = TRADING_DAYS_PER_YEAR / (R.shape[0] - 1)
+    p = centered @ w
+    marginal = scale * (centered.T @ p)
+    standalone = np.sqrt(np.clip(np.diag(S), 0.0, None))
+    return _attribute(w, marginal, scale * float(p @ p), standalone)
