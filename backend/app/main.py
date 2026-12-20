@@ -87,7 +87,12 @@ def create_app(provider=None, demo_provider=None) -> FastAPI:
     @app.exception_handler(RequestValidationError)
     async def _validation(_: Request, exc: RequestValidationError):
         issues = [
-            {"symbol": None, "code": "invalid_request", "reason": f"{'.'.join(map(str, e['loc']))}: {e['msg']}"}
+            {
+                "symbol": None,
+                "code": "invalid_request",
+                "reason": f"{'.'.join(map(str, e['loc']))}: {e['msg']}",
+                "remediation": "Correct this field and send the request again.",
+            }
             for e in exc.errors()
         ]
         return _error(422, "invalid_request", "The request body is not valid.", issues)
@@ -111,7 +116,8 @@ def create_app(provider=None, demo_provider=None) -> FastAPI:
         if not TICKER_PATTERN.match(sym):
             return _error(422, "invalid_symbol", f"'{symbol}' is not a valid ticker symbol.",
                           [{"symbol": symbol, "code": "invalid_symbol",
-                            "reason": f"'{symbol}' is not a valid ticker symbol."}])
+                            "reason": f"'{symbol}' is not a valid ticker symbol.",
+                            "remediation": "Enter a US ticker symbol such as SPY or BRK-B."}])
         try:
             return check_symbol(pick(source), sym)
         except ProviderUnavailableError as e:
@@ -121,10 +127,12 @@ def create_app(provider=None, demo_provider=None) -> FastAPI:
     def analyze_endpoint(req: AnalyzeRequest):
         if req.model != "historical-sample-252":
             return _error(422, "unsupported_model", f"Model '{req.model}' is not available.",
-                          [{"symbol": None, "code": "unsupported_model", "reason": "Use historical-sample-252."}])
+                          [{"symbol": None, "code": "unsupported_model", "reason": f"Model '{req.model}' is not available.",
+                            "remediation": "Use model historical-sample-252."}])
         if req.as_of is not None and req.as_of.tzinfo is None:
             return _error(422, "invalid_request", "as_of must include a timezone offset.",
-                          [{"symbol": None, "code": "invalid_request", "reason": "as_of is naive"}])
+                          [{"symbol": None, "code": "invalid_request", "reason": "as_of has no timezone offset.",
+                            "remediation": "Send as_of with an offset, e.g. 2026-12-18T18:00:00-05:00."}])
         try:
             base = validate_portfolio([(h.ticker, h.weight) for h in req.holdings])
             scen = (

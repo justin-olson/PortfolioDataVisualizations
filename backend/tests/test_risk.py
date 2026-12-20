@@ -183,3 +183,16 @@ def test_rejects_non_psd_and_asymmetric():
         check_covariance(np.array([[1.0, 0.1], [0.2, 1.0]]))
     with pytest.raises(RiskInputError):
         portfolio_risk(np.array([0.5, np.nan]), np.eye(2))
+
+
+def test_tiny_positive_volatility_keeps_signed_contributions():
+    # Review finding: vol ~5.7e-14 is below the percentage cutoff, but the
+    # signed offsetting contributions (~+0.25 / -0.25) must still be reported.
+    S = np.array([[0.25, -0.25], [-0.25, 0.25]])
+    eps = 2.0**-44
+    r = portfolio_risk(np.array([0.5 + eps, 0.5 - eps]), S)
+    assert 0 < r.volatility < 1e-12
+    assert r.risk_contribution_fraction is None
+    assert r.risk_contribution[0] == pytest.approx(0.25, rel=1e-6)
+    assert r.risk_contribution[1] == pytest.approx(-0.25, rel=1e-6)
+    assert math.isclose(r.risk_contribution.sum(), r.volatility, rel_tol=1e-6, abs_tol=1e-15)

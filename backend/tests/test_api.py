@@ -164,3 +164,29 @@ def test_naive_as_of_and_unknown_model_rejected():
 def test_explicit_as_of_before_cutoff_uses_previous_session():
     j = post({"holdings": BASE, "as_of": "2026-12-18T16:00:00-05:00"}).json()
     assert j["data"]["last_completed_session"] == "2026-12-17"
+
+
+def test_as_of_before_calendar_range_is_structured_422():
+    r = post({"holdings": BASE, "as_of": "2000-07-01T18:00:00-04:00"})
+    assert r.status_code == 422
+    issue = r.json()["error"]["issues"][0]
+    assert issue["code"] == "unsupported_as_of" and issue["remediation"]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"holdings": [{"ticker": "DEMO-BROAD", "weight": 1.2}, {"ticker": "DEMO-BOND", "weight": -0.2}]},
+        {"holdings": [{"ticker": "DEMO-BROAD", "weight": 0.5}, {"ticker": "DEMO-BOND", "weight": 0.4}]},
+        {"holdings": [{"ticker": "DEMO-BROAD"}]},
+        {"holdings": BASE, "model": "garch"},
+        {"holdings": BASE, "as_of": "2026-12-18T18:00:00"},
+        {"holdings": BASE, "scenario": {"holdings": BASE[:-1]}},
+    ],
+)
+def test_every_issue_has_remediation(body):
+    r = post(body)
+    assert r.status_code == 422
+    for issue in r.json()["error"]["issues"]:
+        assert set(issue) == {"symbol", "code", "reason", "remediation"}
+        assert issue["remediation"]

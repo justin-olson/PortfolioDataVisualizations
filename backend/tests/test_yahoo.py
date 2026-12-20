@@ -243,6 +243,7 @@ def test_lookup_validates_symbol_with_same_rules(tmp_path):
     assert nope["valid"] is False and nope["issues"][0]["code"] == "unknown_symbol"
     bad = c.get("/api/securities/lookup", params={"symbol": "$$$"})
     assert bad.status_code == 422 and bad.json()["error"]["code"] == "invalid_symbol"
+    assert bad.json()["error"]["issues"][0]["remediation"]
 
 
 def test_demo_source_available_alongside_market(tmp_path):

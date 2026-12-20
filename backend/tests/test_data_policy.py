@@ -161,3 +161,35 @@ def test_window_never_extended_to_fill_gaps():
     a = drop(series(n_sessions=600, seed=1), *[GRID[i] for i in range(10, 30, 2)])
     with pytest.raises(DataPolicyError):
         build_return_window({"A": a}, ["A"], AS_OF)
+
+
+def test_latest_return_failure_reported_with_other_symbol_errors():
+    # Review finding: B's missing_latest_return must not wait for A to be removed.
+    with pytest.raises(DataPolicyError) as e:
+        build_return_window({"B": drop(series(seed=2), GRID[-2])}, ["A", "B"], AS_OF)
+    assert codes(e) == {("A", "unknown_symbol"), ("B", "missing_latest_return")}
+
+
+def test_coverage_failure_reported_with_other_symbol_errors():
+    gaps = [GRID[i] for i in (20, 50, 80, 110, 140, 170, 200)]
+    with pytest.raises(DataPolicyError) as e:
+        build_return_window({"A": drop(series(seed=1), *gaps)}, ["A", "NOPE"], AS_OF)
+    assert codes(e) == {("A", "insufficient_common_coverage"), ("NOPE", "unknown_symbol")}
+
+
+def test_intraday_bar_for_incomplete_session_is_ignored():
+    # Review finding: a 3 p.m. bar for the current (incomplete) session is
+    # outside the window and must not reject an otherwise valid daily history.
+    as_of = datetime(2026, 12, 18, 15, 30, tzinfo=cal.EXCHANGE_TZ)  # last completed = Dec 17
+    daily = series(end=date(2026, 12, 17))
+    bar = pd.Series([123.0], index=pd.to_datetime(["2026-12-18 15:00"]))
+    w = build_return_window({"A": pd.concat([daily, bar])}, ["A"], as_of)
+    assert w.last_session == date(2026, 12, 17) and w.observations == 252
+
+
+def test_tz_aware_intraday_bar_for_incomplete_session_is_ignored():
+    as_of = datetime(2026, 12, 18, 15, 30, tzinfo=cal.EXCHANGE_TZ)
+    daily = series(end=date(2026, 12, 17))
+    daily.index = daily.index.tz_localize(cal.EXCHANGE_TZ)
+    bar = pd.Series([123.0], index=pd.DatetimeIndex(["2026-12-18 15:00"]).tz_localize(cal.EXCHANGE_TZ))
+    assert build_return_window({"A": pd.concat([daily, bar])}, ["A"], as_of).observations == 252

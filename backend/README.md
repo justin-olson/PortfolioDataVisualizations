@@ -77,6 +77,8 @@ Personal-use adapter; review Yahoo's terms before any redistribution or hosting.
 - A NaN close is treated as a missing observation (invalidating two returns); `inf` or a non-positive close rejects the ticker as invalid data.
 - When a ticker's first close is too late for 240 returns, the error is `insufficient_history` ("insufficient available history"; listing vs. upstream gap is not guessed). A ticker that has data shortly after a missing anchor gets `missing_anchor`.
 - A series that ends before the last completed session is `stale_data`.
-- Portfolio volatility ≤ 1e-12 makes percentage contributions `null` with a reason; zero-variance assets have `null` correlations.
+- Portfolio volatility ≤ 1e-12 makes percentage contributions `null` with a reason, but signed contributions are still reported whenever volatility is positive; zero-variance assets have `null` correlations.
+- Rows dated after the last completed session (including an intraday bar for today's session) are dropped before timestamps are checked. Every failing holding is reported in one response, including latest-return and joint-coverage failures.
+- An `as_of` whose 253-session window would start before 2000 returns `unsupported_as_of`. Every error issue carries `symbol`, `code`, `reason` and `remediation`.
 - Scenario must use exactly the baseline's tickers (weight 0 is allowed); adding tickers is v0.2.
 - Unscheduled future market closures cannot be known in advance; the calendar is versioned (`us-equity-sessions-2026.1`) in every response.
