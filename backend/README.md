@@ -30,6 +30,8 @@ $env:PRE_PROVIDER = "fixture"; .\.venv\Scripts\python.exe -m uvicorn app.main:ap
 
 `requirements-dev.txt` includes the runtime requirements (FastAPI, uvicorn, yfinance), so nothing else needs installing. If `uv pip install` reports that numpy needs Python >= 3.12, the venv was created with an older Python: delete `.venv` and recreate it with `--python 3.13`.
 
+If Windows reports "An Application Control policy has blocked this file" for `.venv\Scripts\python.exe`, Smart App Control (or a managed App Control policy) is rejecting uv's unsigned Python build. Install the signed python.org build (`winget install Python.Python.3.13`) and create the venv from it, either with `py -3.13 -m venv .venv` or with `uv venv --python-preference only-system --python 3.13 .venv`.
+
 Tests never touch the network: the yfinance adapter is exercised through a mocked fetcher.
 
 Example request:
