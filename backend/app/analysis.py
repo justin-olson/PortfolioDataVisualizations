@@ -100,7 +100,19 @@ def analyze(
     if as_of is None:
         as_of = provider.default_as_of() or datetime.now(timezone.utc)
     symbols = baseline.symbols
-    last = cal.last_completed_session(as_of)
+    try:
+        last = cal.last_completed_session(as_of)
+        cal.sessions_ending(last, 253)  # the whole window must be in calendar range
+    except ValueError:
+        raise PortfolioInputError(
+            [
+                InputIssue(
+                    "unsupported_as_of",
+                    f"Analysis date {as_of.isoformat()} needs a 253-session window that starts "
+                    f"before {cal.MIN_SUPPORTED_YEAR}, which the trading calendar does not cover.",
+                )
+            ]
+        ) from None
     start = last - timedelta(days=400)  # ample buffer before the anchor session
     batch = provider.fetch(symbols, start, last)
 
