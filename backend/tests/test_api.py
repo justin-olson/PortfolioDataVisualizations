@@ -190,3 +190,35 @@ def test_every_issue_has_remediation(body):
     for issue in r.json()["error"]["issues"]:
         assert set(issue) == {"symbol", "code", "reason", "remediation"}
         assert issue["remediation"]
+
+
+@pytest.mark.parametrize(
+    "holdings",
+    [
+        [{"ticker": "DEMO-BROAD", "weight": 1e308}, {"ticker": "DEMO-BOND", "weight": 1e308}],
+        [{"ticker": "DEMO-BROAD", "weight": 10**400}],
+        [{"ticker": "DEMO-BROAD", "weight": 1.5}],
+    ],
+)
+def test_huge_weights_are_structured_422(holdings):
+    r = post({"holdings": holdings})
+    assert r.status_code == 422
+    assert r.json()["error"]["issues"]
+
+
+@pytest.mark.parametrize("bad", [True, False, "1.0", None])
+def test_non_numeric_weight_rejected_not_coerced(bad):
+    r = post({"holdings": [{"ticker": "DEMO-BROAD", "weight": bad}]})
+    assert r.status_code == 422
+    assert r.json()["error"]["code"] == "invalid_request"
+
+
+def test_integer_weight_still_accepted():
+    assert post({"holdings": [{"ticker": "DEMO-BROAD", "weight": 1}]}).status_code == 200
+
+
+@pytest.mark.parametrize("as_of", ["0001-01-01T00:00:00Z", "9999-12-31T23:59:59-05:00"])
+def test_extreme_as_of_is_structured_422(as_of):
+    r = post({"holdings": BASE, "as_of": as_of})
+    assert r.status_code == 422
+    assert r.json()["error"]["issues"][0]["code"] == "unsupported_as_of"

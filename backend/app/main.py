@@ -14,7 +14,7 @@ from fastapi import FastAPI, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StrictFloat, StrictInt
 
 from .analysis import analyze, check_symbol
 from .data_policy import DataPolicyError
@@ -35,7 +35,8 @@ Source = Literal["market", "demo"]
 class Holding(BaseModel):
     model_config = ConfigDict(extra="forbid")
     ticker: str = Field(min_length=1, max_length=20)
-    weight: float = Field(description="Fraction of the portfolio, e.g. 0.25 for 25%")
+    # Strict: JSON true/false or "0.5" strings are rejected, not coerced to numbers.
+    weight: StrictFloat | StrictInt = Field(description="Fraction of the portfolio, e.g. 0.25 for 25%")
 
 
 class Scenario(BaseModel):

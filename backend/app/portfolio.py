@@ -58,6 +58,16 @@ def normalize_ticker(raw: str) -> str:
     return raw.strip().upper()
 
 
+def _as_float(w: object) -> float:
+    """Float value of a weight, or NaN if it is not a usable real number."""
+    if isinstance(w, bool) or not isinstance(w, (int, float)):
+        return math.nan
+    try:
+        return float(w)
+    except OverflowError:  # integer too large for a float
+        return math.nan
+
+
 def validate_portfolio(holdings: list[tuple[str, float]]) -> Portfolio:
     issues: list[InputIssue] = []
     if not 1 <= len(holdings) <= MAX_HOLDINGS:
@@ -74,13 +84,20 @@ def validate_portfolio(holdings: list[tuple[str, float]]) -> Portfolio:
         elif sym in seen:
             issues.append(InputIssue("duplicate_symbol", f"{sym} appears more than once.", sym))
         seen.add(sym)
-        if not isinstance(w, (int, float)) or isinstance(w, bool) or not math.isfinite(w):
+        wf = _as_float(w)
+        if not math.isfinite(wf):
             issues.append(InputIssue("invalid_weight", f"The weight for {sym} is not a finite number.", sym))
-        elif w < 0:
+        elif wf < 0:
             issues.append(InputIssue("negative_weight", f"The weight for {sym} is negative; short positions are not supported.", sym))
         symbols.append(sym)
-        weights.append(float(w) if isinstance(w, (int, float)) else math.nan)
+        weights.append(wf)
     if not issues:
+        over = [s for s, w in zip(symbols, weights) if w > 1.0 + WEIGHT_SUM_TOLERANCE]
+        if over:
+            # Checked before summing: huge finite weights would overflow fsum.
+            raise PortfolioInputError(
+                [InputIssue("weight_sum", f"The weight for {s} is above 100%.", s) for s in over]
+            )
         total = math.fsum(weights)
         if abs(total - 1.0) > WEIGHT_SUM_TOLERANCE:
             issues.append(
