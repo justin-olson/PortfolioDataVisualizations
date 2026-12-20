@@ -147,6 +147,28 @@ describe('App', () => {
     expect(screen.queryByRole('button', { name: 'Clear selection' })).not.toBeInTheDocument();
   });
 
+  it('risk network groups holdings from the same response and shares the selection', async () => {
+    await loadExampleAndAnalyze();
+    const net = screen.getByRole('region', { name: 'Correlated groups and their risk' });
+    // Demo: broad + both tech funds form one group; bond and small stay apart.
+    const b = fixtures.analyze.baseline.holdings;
+    const share = ['DEMO-BROAD', 'DEMO-TECHA', 'DEMO-TECHB']
+      .map((t) => b.find((h) => h.ticker === t).risk_contribution_fraction)
+      .reduce((x, y) => x + y, 0);
+    const label = `Group 1 · ${Math.round(share * 100)}% of risk · 80% of capital`;
+    expect(within(net).getByText(label)).toBeInTheDocument();
+    const node = within(net).getByRole('button', { name: /^DEMO-BOND, not in a group:/ });
+    fireEvent.keyDown(node, { key: 'Enter' });
+    expect(node).toHaveAttribute('aria-pressed', 'true');
+    // The heatmap and risk table follow the same selection.
+    expect(screen.getByRole('button', { name: 'Clear selection' })).toBeInTheDocument();
+    const r = fixtures.analyze.correlation[3][0].toFixed(2).replace('-', '\u2212');
+    expect(within(net).getAllByText(r).length).toBeGreaterThan(0);
+    // The link threshold is display-only: groups are unchanged.
+    fireEvent.change(within(net).getByRole('slider'), { target: { value: '0.95' } });
+    expect(within(net).getByText(label)).toBeInTheDocument();
+  });
+
   it('what-if sends a weight-only scenario on the same window and keeps the baseline', async () => {
     await loadExampleAndAnalyze();
     vi.useFakeTimers();

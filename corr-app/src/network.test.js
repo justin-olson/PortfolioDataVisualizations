@@ -1,0 +1,84 @@
+import { describe, expect, it } from 'vitest';
+import { averageLinkage, buildRiskNetwork, correlationDistance, CUT_DISTANCE } from './network.js';
+import fixtures from './test/fixtures/demo-responses.json';
+
+describe('correlationDistance', () => {
+  it('maps +1, 0, -1 to 0, sqrt 2, 2', () => {
+    expect(correlationDistance(1)).toBe(0);
+    expect(correlationDistance(0)).toBeCloseTo(Math.SQRT2, 12);
+    expect(correlationDistance(-1)).toBe(2);
+    expect(correlationDistance(0.5)).toBeCloseTo(CUT_DISTANCE, 12);
+    expect(correlationDistance(null)).toBe(Infinity);
+  });
+});
+
+describe('averageLinkage', () => {
+  it('uses the average of member distances, not the closest pair', () => {
+    // A-B tight; C close to A (0.9) but uncorrelated with B (0.0).
+    // Average distance from C to {A,B} = (0.447 + 1.414) / 2 = 0.93 <= 1 -> joins.
+    const corr = [
+      [1, 0.95, 0.9],
+      [0.95, 1, 0],
+      [0.9, 0, 1],
+    ];
+    const { groups, merges } = averageLinkage(corr);
+    expect(merges[0].members).toEqual([0, 1]);
+    expect(merges[1].distance).toBeCloseTo((correlationDistance(0.9) + correlationDistance(0)) / 2, 12);
+    expect(groups).toEqual([[0, 1, 2]]);
+    // A stricter cut keeps C apart.
+    expect(averageLinkage(corr, 0.9).groups).toEqual([[0, 1], [2]]);
+  });
+
+  it('is deterministic under ties and never joins unavailable pairs', () => {
+    const corr = [
+      [1, 0.8, 0.8, null],
+      [0.8, 1, 0.8, null],
+      [0.8, 0.8, 1, null],
+      [null, null, null, 1],
+    ];
+    const a = averageLinkage(corr);
+    expect(a.merges[0].members).toEqual([0, 1]);
+    expect(a.groups).toEqual([[0, 1, 2], [3]]);
+  });
+});
+
+describe('buildRiskNetwork', () => {
+  const res = fixtures.analyze;
+  const net = buildRiskNetwork({ symbols: res.symbols, correlation: res.correlation, block: res.baseline });
+
+  it('groups the demo portfolio by correlation', () => {
+    expect(net.groups).toHaveLength(1);
+    expect([...net.groups[0].members].sort()).toEqual(['DEMO-BROAD', 'DEMO-TECHA', 'DEMO-TECHB']);
+    expect(net.ungrouped.sort()).toEqual(['DEMO-BOND', 'DEMO-SMALL']);
+  });
+
+  it('aggregates group risk as the sum of member contributions from the same response', () => {
+    const g = net.groups[0];
+    const members = res.baseline.holdings.filter((h) => g.members.includes(h.ticker));
+    expect(g.contribution).toBeCloseTo(members.reduce((a, h) => a + h.risk_contribution, 0), 12);
+    expect(g.share).toBeCloseTo(members.reduce((a, h) => a + h.risk_contribution_fraction, 0), 12);
+    expect(g.weight).toBeCloseTo(0.8, 12);
+    const all = net.nodes.reduce((a, n) => a + n.contribution, 0);
+    expect(all).toBeCloseTo(res.baseline.volatility, 10);
+  });
+
+  it('filters links for display only', () => {
+    const loose = buildRiskNetwork({ symbols: res.symbols, correlation: res.correlation, block: res.baseline, threshold: 0 });
+    const strict = buildRiskNetwork({ symbols: res.symbols, correlation: res.correlation, block: res.baseline, threshold: 0.9 });
+    expect(loose.links.every((l) => l.shown)).toBe(true);
+    expect(strict.links.filter((l) => l.shown)).toHaveLength(1);
+    expect(strict.groups).toEqual(loose.groups);
+    expect(loose.links).toHaveLength(10);
+    expect(loose.links.filter((l) => l.r < 0).length).toBe(4);
+  });
+
+  it('has no pairwise statistic for one holding', () => {
+    const one = buildRiskNetwork({
+      symbols: ['X'],
+      correlation: [[1]],
+      block: { holdings: [{ ticker: 'X', weight: 1, risk_contribution: 0.2, risk_contribution_fraction: 1, standalone_volatility: 0.2 }] },
+    });
+    expect(one.links).toEqual([]);
+    expect(one.groups).toEqual([]);
+  });
+});

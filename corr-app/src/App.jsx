@@ -6,6 +6,7 @@ import PortfolioBuilder from './components/PortfolioBuilder.jsx';
 import Summary from './components/Summary.jsx';
 import RiskTable from './components/RiskTable.jsx';
 import Heatmap from './components/Heatmap.jsx';
+import RiskNetwork from './components/RiskNetwork.jsx';
 import WhatIf from './components/WhatIf.jsx';
 import Methodology from './components/Methodology.jsx';
 import Issues from './components/Issues.jsx';
@@ -330,6 +331,14 @@ export default function App() {
               <div ref={resultsRef} tabIndex={-1} className="results-anchor" aria-label="Results" />
               <Summary result={result} stale={stale} />
               <RiskTable block={result.baseline} selected={selected} onSelect={setSelected} />
+              <RiskNetwork
+                symbols={result.symbols}
+                correlation={result.correlation}
+                reason={result.correlation_unavailable_reason}
+                block={result.baseline}
+                selected={selected}
+                onSelect={setSelected}
+              />
               <Heatmap
                 symbols={result.symbols}
                 correlation={result.correlation}
