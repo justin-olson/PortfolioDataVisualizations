@@ -10,6 +10,7 @@ It is a usability check, not a survey: with 3–5 people the result is a list of
 | [`session-sheet.md`](session-sheet.md) | One copy per participant, filled in during the session |
 | [`results-template.md`](results-template.md) | Filled in once after the last session; ends in decisions |
 | [`precheck.py`](precheck.py) | Run on the day of each session: confirms each task portfolio still shows what the task needs |
+| [`dry-run-2026-12-20.md`](dry-run-2026-12-20.md) | Record of the live-data dry run these tasks were chosen from |
 
 ## What the test decides
 
@@ -65,7 +66,7 @@ Figures in "what a good answer looks like" are from the 2026-12-18 data; the pre
 
 - **Time two things:** card handed over → results on screen (the 2-minute target, entry included), and results → answer.
 - **Good answer:** the overlapping broad-market and technology funds (VTI, QQQ, NVDA, XLK) carry most of the risk together: about 70% of the capital and 84% of the risk. Naming only VTI, the largest single contributor, without the shared-risk point is ◐.
-- **Watch:** whether they use "Load example" (it loads a different portfolio); trouble entering rows or weights; which section they answer from. Apple and Microsoft are not in the group, because in this year's data they moved fairly independently of QQQ (correlation 0.24 and 0.37): note whether that puzzles them.
+- **Watch:** whether they use "Load example" (it loads a different portfolio); trouble entering rows or weights; which section they answer from. On 2026-12-18 data Apple and Microsoft were not in the group, because over that year they moved fairly independently of QQQ (correlation 0.24 and 0.37). If that is still so on the day, note whether it puzzles them.
 - **Probe after:** "What told you that?"
 
 ### Task 2: A small, volatile holding
@@ -110,7 +111,7 @@ Switch to tab 2, where this portfolio is already analyzed:
 
 Ask in this order and write down their words. Go back to tab 1 (Task 1's results) for question 1.
 
-1. **Forecast.** "At the top there are three volatility figures: 18.8%, 9.1% and 31.4%. What does each mean? Why are they so different?" (Good: the past year's volatility; the estimate for the next 21 trading days; that estimate scaled to a year. The annualized estimate is above the historical figure because the last month was much more volatile than the year as a whole.)
+1. **Forecast.** Point to the three volatility figures at the top (on 2026-12-18 data: 18.8%, 9.1% and 31.4%; the pre-check prints the day's values). "What does each of these mean? Why are they so different?" (Good: the past year's volatility; the estimate for the next 21 trading days; that estimate scaled to a year. The annualized estimate is above the historical figure because the last month was much more volatile than the year as a whole.)
 2. **Benchmark notes.** "Did you notice the notes under the estimate that start 'Outside what the benchmark tested'? What did they tell you?"
 3. **Missing.** "What did you want to do here that you couldn't?" After their answer, if not already mentioned, ask each: "Would you want to try adding a stock or fund you don't own yet in the what-if?" "Would you want to import or save portfolios?" "Do you usually hold more than 20 positions?"
 4. **Groups view.** "If the groups picture were gone, would you miss it? What does it tell you that the table and the correlation grid don't?"
