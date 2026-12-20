@@ -69,10 +69,10 @@ Environment:
 Personal-use adapter; review Yahoo's terms before any redistribution or hosting. Raw prices and portfolios are never committed.
 
 - Adjusted closes are requested explicitly (`auto_adjust=True`, `repair=False`, `keepna=True`) and the convention is echoed in every response as `data.adjustment`.
-- Instruments must report USD, type `EQUITY` or `ETF`, and not trade over the counter; anything else is `unsupported_currency` / `unsupported_instrument`.
-- Unknown symbols are `unknown_symbol`. Each request is retried up to 3 times with backoff and a 10 s timeout; persistent rate limiting returns HTTP 429 `rate_limited`, other upstream failures HTTP 503 `upstream_error`. No partial result is fabricated.
+- Instruments must affirmatively report USD, type `EQUITY` or `ETF`, and a US exchange code (Nasdaq `NMS`/`NGM`/`NCM`/`NAS`, NYSE `NYQ`/`NYS`, NYSE American `ASE`/`AMEX`, NYSE Arca `PCX`, Cboe BZX `BTS`/`BATS`). Missing metadata, OTC and foreign listings are rejected as `unsupported_currency` / `unsupported_instrument`; the synthetic fixture declares its instruments in scope explicitly.
+- Unknown symbols are `unknown_symbol`. Each request is retried up to 3 times with backoff and a 10 s timeout; persistent rate limiting returns HTTP 429 `rate_limited`, other upstream failures HTTP 503 `upstream_error` (each issue keeps its own symbol's cause when they are mixed). No partial result is fabricated.
 - At most 4 upstream requests run at once, across all API requests.
-- Cache: keyed by symbol and the exact window ending at the last completed session, so a new session always refetches. A series is only cached once it has a close for that session and was fetched at or after 6 PM ET that day (so a preliminary close is not kept), and it expires after `PRE_CACHE_TTL_HOURS`. Failures are never cached. Responses report `data.retrieved_at` (oldest fetch time) and `data.cache_hits`.
+- Cache: keyed by symbol and the exact window ending at the last completed session, so a new session always refetches. A series is only cached once it has a close for that session and was fetched at or after 6 PM ET that day (so a preliminary close is not kept), and it expires after `PRE_CACHE_TTL_HOURS`. Failures, duplicate dates and invalid prices are never cached, and a malformed cache entry is treated as a miss, so a cache hit is validated exactly like a fresh fetch. Responses report `data.retrieved_at` (oldest fetch time) and `data.cache_hits`.
 
 ## Layout
 

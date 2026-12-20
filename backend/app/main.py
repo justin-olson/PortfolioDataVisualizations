@@ -61,10 +61,9 @@ def _error(status: int, code: str, message: str, issues: list[dict]) -> JSONResp
 
 
 def _provider_error(e: ProviderUnavailableError) -> JSONResponse:
+    # One HTTP status for the response; each issue keeps its own symbol's cause.
     status = 429 if e.code == "rate_limited" else 503
-    return _error(status, e.code, e.message,
-                  [{"symbol": s, "code": e.code, "reason": e.message,
-                    "remediation": "Try again in a few minutes."} for s in e.symbols])
+    return _error(status, e.code, e.message, [f.as_dict() for f in e.failures])
 
 
 def create_app(provider=None, demo_provider=None) -> FastAPI:

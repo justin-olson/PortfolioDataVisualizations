@@ -7,7 +7,7 @@ const CHANGE_HIGHLIGHT = 0.0025;
 
 // Weight-only comparison: same tickers, same covariance, same window. The
 // baseline is never modified; the scenario is a separate copy of the weights.
-export default function WhatIf({ baseline, symbols, weights, onChange, onReset, result, pending, error, disabled }) {
+export default function WhatIf({ baseline: shownBaseline, symbols, weights, onChange, onReset, result, pending, error, disabled }) {
   const [lastEdited, setLastEdited] = useState(null);
   const [target, setTarget] = useState('');
   const values = symbols.map((s) => parsePct(weights[s]));
@@ -15,6 +15,9 @@ export default function WhatIf({ baseline, symbols, weights, onChange, onReset, 
   const total = totalPct(values.map((v) => (Number.isFinite(v) ? v : 0)));
   const hasBadValue = values.some((v) => !Number.isFinite(v) || v < 0);
   const scen = result?.scenario;
+  // Current and scenario columns always come from the same response, so they
+  // share one covariance snapshot.
+  const baseline = result?.baseline ?? shownBaseline;
   const base = Object.fromEntries(baseline.holdings.map((h) => [h.ticker, h]));
   const scenBy = scen ? Object.fromEntries(scen.holdings.map((h) => [h.ticker, h])) : {};
   const delta = scen?.volatility_change;

@@ -166,3 +166,39 @@ describe('App', () => {
     expect((await screen.findAllByText(delta)).length).toBeGreaterThan(0);
   });
 });
+
+describe('price revision between baseline and scenario', () => {
+  it('replaces the baseline from the same response and says so', async () => {
+    const revised = structuredClone(fixtures.scenario);
+    const S = revised.covariance_annualized;
+    [S[0][0], S[1][1]] = [S[1][1], S[0][0]];
+    revised.baseline.holdings[0].risk_contribution_fraction = 0.5;
+    const realFetch = globalThis.fetch;
+    vi.stubGlobal('fetch', vi.fn((url, opts) => {
+      const body = opts?.body ? JSON.parse(opts.body) : null;
+      if (body?.scenario) {
+        calls.push({ url, body });
+        return jsonResponse(200, revised);
+      }
+      return realFetch(url, opts);
+    }));
+    await loadExampleAndAnalyze();
+    fireEvent.change(screen.getByLabelText('Scenario weight for DEMO-TECHA (%)'), { target: { value: '5' } });
+    fireEvent.change(screen.getByLabelText('Scenario weight for DEMO-BOND (%)'), { target: { value: '30' } });
+    await screen.findByText(/Prices were revised by the data provider/, {}, { timeout: 2000 });
+    expect(screen.getAllByText(/^50\.0% →/).length).toBe(1);
+  });
+});
+
+describe('snapshot', () => {
+  it('detects a covariance revision even when total volatility is unchanged', async () => {
+    const { snapshotOf } = await import('./App.jsx');
+    const a = fixtures.analyze;
+    const swapped = structuredClone(a);
+    const S = swapped.covariance_annualized;
+    [S[0][0], S[1][1]] = [S[1][1], S[0][0]];
+    expect(snapshotOf(swapped)).not.toBe(snapshotOf(a));
+    expect(snapshotOf(structuredClone(a))).toBe(snapshotOf(a));
+    expect(snapshotOf(fixtures.scenario)).toBe(snapshotOf(a));
+  });
+});

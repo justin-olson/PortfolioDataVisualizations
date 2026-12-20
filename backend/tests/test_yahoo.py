@@ -315,3 +315,79 @@ def test_provider_error_lists_all_failed_symbols(tmp_path):
     with pytest.raises(ProviderUnavailableError) as e:
         p.fetch(["A", "B", "C"], date(2025, 11, 1), LAST)
     assert sorted(e.value.symbols) == ["A", "B"]
+
+
+def test_listing_and_type_must_be_affirmatively_us_stock_or_etf(tmp_path):
+    fake = FakeYahoo(meta={
+        "VUSA": {"exchange": "LSE"},                       # USD ETF on London
+        "NOTYPE": {"instrument_type": None},
+        "NOEXCH": {"exchange": None},
+        "OK1": {"exchange": "NMS", "instrument_type": "EQUITY"},
+        "OK2": {"exchange": "NYQ", "instrument_type": "EQUITY"},
+    })
+    c = client_for(make(tmp_path, fake))
+    r = c.post("/api/portfolio/analyze", json=body("VUSA", "NOTYPE", "NOEXCH", "OK1"))
+    codes = {i["symbol"]: i["code"] for i in r.json()["error"]["issues"]}
+    assert codes == {"VUSA": "unsupported_instrument", "NOTYPE": "unsupported_instrument",
+                     "NOEXCH": "unsupported_instrument"}
+    assert c.post("/api/portfolio/analyze", json=body("OK1", "OK2")).status_code == 200
+
+
+def test_mixed_upstream_failures_keep_each_symbols_cause(tmp_path):
+    fake = FakeYahoo(fail={"A": [RateLimited("429")] * 2, "B": [ConnectionError()] * 2})
+    c = client_for(make(tmp_path, fake, attempts=2))
+    r = c.post("/api/portfolio/analyze", json=body("A", "B", "C"))
+    assert r.status_code == 503
+    err = r.json()["error"]
+    assert err["code"] == "upstream_error"
+    assert {i["symbol"]: i["code"] for i in err["issues"]} == {"A": "rate_limited", "B": "upstream_error"}
+    assert all(set(i) == {"symbol", "code", "reason", "remediation"} for i in err["issues"])
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        lambda e: e.pop("fetched_at"),
+        lambda e: e.update(fetched_at="not a date"),
+        lambda e: e.update(fetched_at="2026-12-19T15:00:00"),  # naive
+        lambda e: e.update(closes=[1, 2, 3]),
+        lambda e: e.update(closes={"2026-12-18": "abc"}),
+        lambda e: e.update(closes={"2026-12-18": -1.0}),
+        lambda e: e.update(closes={"not-a-date": 1.0}),
+        lambda e: e.update(currency=5),
+    ],
+)
+def test_structurally_invalid_cache_entry_is_a_miss(tmp_path, mutate):
+    fake = FakeYahoo()
+    c = client_for(make(tmp_path, fake))
+    c.post("/api/portfolio/analyze", json=body("SPY"))
+    (f,) = tmp_path.glob("*.json")
+    entry = json.loads(f.read_text())
+    mutate(entry)
+    f.write_text(json.dumps(entry))
+    r = c.post("/api/portfolio/analyze", json=body("SPY"))
+    assert r.status_code == 200, r.text
+    assert len(fake.calls) == 2  # refetched instead of crashing or trusting it
+
+
+def _with_rows(dup=False, inf=False):
+    def fetch(symbol, start, end, timeout):
+        s = _series(symbol, end)
+        if dup:
+            s = pd.concat([s.iloc[:-5], s.iloc[-6:-5], s.iloc[-5:]])
+        if inf:
+            s = s.copy()
+            s.iloc[-10] = np.inf
+        return RawHistory(s, "USD", "ETF", "PCX", symbol)
+    return fetch
+
+
+@pytest.mark.parametrize("kind,code", [("dup", "duplicate_dates"), ("inf", "invalid_price")])
+def test_data_rejected_fresh_is_never_cached_into_acceptable(tmp_path, kind, code):
+    p = make(tmp_path, _with_rows(dup=kind == "dup", inf=kind == "inf"))
+    c = client_for(p)
+    for _ in range(2):  # second request must fail the same way, not hit a cleaned cache
+        r = c.post("/api/portfolio/analyze", json=body("SPY"))
+        assert r.status_code == 422
+        assert r.json()["error"]["issues"][0]["code"] == code
+    assert list(tmp_path.glob("*.json")) == []

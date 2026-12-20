@@ -37,6 +37,23 @@ function toErrorState(e, symbolsInPortfolio) {
 
 export const SCENARIO_DEBOUNCE_MS = 250;
 
+// Identity of the estimate behind a response: same symbols, same window and
+// the same covariance matrix (exact values) mean the same snapshot.
+export function snapshotOf(res) {
+  const d = res.data;
+  return JSON.stringify([
+    res.symbols,
+    res.covariance_annualized,
+    d.provider,
+    d.anchor_session,
+    d.last_completed_session,
+    d.first_return_date,
+    d.last_return_date,
+    d.observations,
+    d.dropped_dates,
+  ]);
+}
+
 export default function App() {
   const [source, setSource] = useState('market');
   const [serverDown, setServerDown] = useState(false);
@@ -125,9 +142,11 @@ export default function App() {
           },
           ctl.signal,
         );
-        // If the provider revised prices since the baseline ran, the baseline
-        // changes too: show the new one and say so rather than mix estimates.
-        if (res.baseline.volatility !== analysis.result.baseline.volatility) {
+        // Baseline and scenario from one response always go on screen
+        // together. If the covariance or window differs from the analysis
+        // shown (the provider revised prices), replace the baseline too and
+        // say so, rather than mixing two estimates.
+        if (snapshotOf(res) !== snapshotOf(analysis.result)) {
           setAnalysis((a) => ({ ...a, result: { ...res, scenario: null } }));
           setRevised(true);
         }

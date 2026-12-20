@@ -22,8 +22,12 @@ class SecurityInfo:
     symbol: str
     name: str
     currency: str | None
-    instrument_type: str | None = "EQUITY"
+    instrument_type: str | None = None
     exchange: str | None = None
+    # Must be affirmatively True to be analyzed. Providers set it from what
+    # they can verify (yfinance: a known US exchange code); the fixture sets
+    # it explicitly. None means "could not verify" and is rejected.
+    us_listed: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -36,14 +40,13 @@ class PriceBatch:
 
 
 SUPPORTED_INSTRUMENT_TYPES = frozenset({"EQUITY", "ETF"})
-# Yahoo exchange codes for over-the-counter venues: not "US-listed".
 _TYPE_NAMES = {"MUTUALFUND": "mutual fund", "CRYPTOCURRENCY": "cryptocurrency", "INDEX": "market index",
                "CURRENCY": "currency pair", "FUTURE": "futures contract", "OPTION": "option"}
-OTC_EXCHANGES = frozenset({"PNK", "OTC", "OQB", "OQX", "OEM", "OBB", "OGM"})
 
 
 def instrument_issue(info: SecurityInfo) -> tuple[str, str] | None:
-    """(code, reason) if the instrument is out of scope, else None."""
+    """(code, reason) unless the instrument is affirmatively in scope:
+    USD, a stock or ETF, and listed on a US exchange."""
     if info.currency is None:
         return ("unsupported_currency",
                 f"The provider did not report a trading currency for {info.symbol}, so it "
@@ -51,29 +54,54 @@ def instrument_issue(info: SecurityInfo) -> tuple[str, str] | None:
     if info.currency != "USD":
         return ("unsupported_currency",
                 f"{info.symbol} is priced in {info.currency}; only USD instruments are supported.")
-    if info.instrument_type is not None and info.instrument_type not in SUPPORTED_INSTRUMENT_TYPES:
+    if info.instrument_type is None:
+        return ("unsupported_instrument",
+                f"The provider did not report what kind of security {info.symbol} is, so it "
+                "cannot be confirmed as a stock or ETF.")
+    if info.instrument_type not in SUPPORTED_INSTRUMENT_TYPES:
         return ("unsupported_instrument",
                 f"{info.symbol} is a {_TYPE_NAMES.get(info.instrument_type, info.instrument_type.lower())}; "
                 "only US-listed stocks and ETFs are supported.")
-    if info.exchange is not None and info.exchange in OTC_EXCHANGES:
+    if info.us_listed is not True:
+        where = f" (exchange code {info.exchange})" if info.exchange else ""
         return ("unsupported_instrument",
-                f"{info.symbol} trades over the counter ({info.exchange}); only exchange-listed "
-                "US stocks and ETFs are supported.")
+                f"{info.symbol} could not be confirmed as listed on a US stock exchange{where}; "
+                "only exchange-listed US stocks and ETFs are supported.")
     return None
+
+
+@dataclass(frozen=True)
+class ProviderFailure:
+    """Why one symbol could not be fetched: ``rate_limited`` or ``upstream_error``."""
+
+    symbol: str
+    code: str
+    reason: str
+    remediation: str
+
+    def as_dict(self) -> dict:
+        return {"symbol": self.symbol, "code": self.code, "reason": self.reason,
+                "remediation": self.remediation}
 
 
 class ProviderUnavailableError(Exception):
     """The provider could not answer (rate limit, network, upstream outage).
 
     Distinct from a data-policy failure: the data may be fine, we just could
-    not get it. ``code`` is ``rate_limited`` or ``upstream_error``.
+    not get it. Each symbol keeps its own cause in ``failures``; ``code`` is
+    ``rate_limited`` only when every failure was a rate limit.
     """
 
-    def __init__(self, code: str, message: str, symbols: list[str]):
-        self.code = code
-        self.message = message
-        self.symbols = symbols
-        super().__init__(message)
+    def __init__(self, failures: list[ProviderFailure]):
+        self.failures = failures
+        self.symbols = [f.symbol for f in failures]
+        self.code = "rate_limited" if all(f.code == "rate_limited" for f in failures) else "upstream_error"
+        self.message = (
+            "The market data provider is rate limiting requests. Wait a few minutes and try again."
+            if self.code == "rate_limited"
+            else "Prices for some holdings could not be retrieved from the market data provider."
+        )
+        super().__init__(self.message)
 
 
 class PriceProvider(Protocol):
@@ -125,9 +153,12 @@ def _fixture_prices() -> dict[str, pd.Series]:
 
 
 _FIXTURE_INFO = {
-    **{s: SecurityInfo(s, spec[0], "USD") for s, spec in _FIXTURE_SPECS.items()},
-    "DEMO-NEWFUND": SecurityInfo("DEMO-NEWFUND", "Synthetic recently listed fund", "USD"),
-    "DEMO-EURO": SecurityInfo("DEMO-EURO", "Synthetic euro-denominated fund", "EUR"),
+    # Synthetic instruments are in scope by construction: declared explicitly.
+    **{s: SecurityInfo(s, spec[0], "USD", "ETF", "DEMO", us_listed=True) for s, spec in _FIXTURE_SPECS.items()},
+    "DEMO-NEWFUND": SecurityInfo("DEMO-NEWFUND", "Synthetic recently listed fund", "USD", "ETF", "DEMO",
+                                 us_listed=True),
+    "DEMO-EURO": SecurityInfo("DEMO-EURO", "Synthetic euro-denominated fund", "EUR", "ETF", "DEMO",
+                              us_listed=True),
 }
 
 

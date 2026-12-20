@@ -37,16 +37,27 @@ from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 from typing import Callable
 
+import numpy as np
 import pandas as pd
 
 from . import calendar as cal
-from .providers import PriceBatch, ProviderUnavailableError, SecurityInfo
+from .providers import PriceBatch, ProviderFailure, ProviderUnavailableError, SecurityInfo
 
 log = logging.getLogger(__name__)
 
 ADJUSTMENT = "yfinance auto_adjust=True (split- and dividend-adjusted close), repair=False"
 CACHE_FORMAT = 1
 CACHE_SETTLE_TIME = time(18, 0)
+# Yahoo exchange codes for US national securities exchanges. Anything else
+# (OTC venues such as PNK, foreign exchanges, missing code) is not admitted.
+US_EXCHANGES = frozenset({
+    "NMS", "NGM", "NCM", "NAS",  # Nasdaq Global Select / Global / Capital Market
+    "NYQ", "NYS",                # NYSE
+    "ASE", "AMEX",               # NYSE American
+    "PCX",                       # NYSE Arca
+    "BTS", "BATS",               # Cboe BZX
+})
+
 _SAFE_NAME = re.compile(r"[^A-Z0-9.\-]")
 
 
@@ -145,31 +156,54 @@ class YFinanceProvider:
     def default_as_of(self) -> datetime | None:
         return None  # the analysis uses the wall clock
 
+    @staticmethod
+    def _info(symbol, name, currency, instrument_type, exchange) -> SecurityInfo:
+        return SecurityInfo(symbol, name or symbol, currency, instrument_type, exchange,
+                            us_listed=exchange in US_EXCHANGES)
+
     # ---- cache -------------------------------------------------------------
     def _cache_path(self, symbol: str, start: date, end: date) -> Path:
         safe = _SAFE_NAME.sub("_", symbol)
         return self.cache_dir / f"{safe}_{start.isoformat()}_{end.isoformat()}.json"
 
     def _read_cache(self, symbol: str, start: date, end: date):
+        """Cached (closes, info, fetched_at) or None. Anything malformed is a miss."""
         path = self._cache_path(symbol, start, end)
         try:
             entry = json.loads(path.read_text())
-        except (OSError, ValueError):
+            if not isinstance(entry, dict):
+                return None
+            if entry.get("format") != CACHE_FORMAT or entry.get("adjustment") != ADJUSTMENT:
+                return None
+            if entry.get("symbol") != symbol:
+                return None
+            fetched = datetime.fromisoformat(entry["fetched_at"])
+            if fetched.tzinfo is None:
+                return None
+            age = self._now() - fetched
+            if age > self.ttl or age < timedelta(0):
+                return None
+            raw = entry["closes"]
+            if not isinstance(raw, dict) or not raw:
+                return None
+            values = []
+            for v in raw.values():
+                if v is None:
+                    values.append(math.nan)
+                elif isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and v > 0:
+                    values.append(float(v))
+                else:
+                    return None  # never written by _write_cache: treat as corrupt
+            dates = [date.fromisoformat(k) for k in raw]
+            if len(set(dates)) != len(dates):
+                return None
+            closes = pd.Series(values, index=pd.to_datetime(dates), dtype=float)
+            text = {k: entry.get(k) for k in ("name", "currency", "instrument_type", "exchange")}
+            if any(v is not None and not isinstance(v, str) for v in text.values()):
+                return None
+        except (OSError, ValueError, TypeError, KeyError, AttributeError):
             return None
-        if entry.get("format") != CACHE_FORMAT or entry.get("adjustment") != ADJUSTMENT:
-            return None
-        if entry.get("symbol") != symbol:
-            return None
-        fetched = datetime.fromisoformat(entry["fetched_at"])
-        if self._now() - fetched > self.ttl:
-            return None
-        closes = pd.Series(
-            [math.nan if v is None else float(v) for v in entry["closes"].values()],
-            index=pd.to_datetime(list(entry["closes"].keys())),
-            dtype=float,
-        )
-        info = SecurityInfo(symbol, entry.get("name") or symbol, entry.get("currency"),
-                            entry.get("instrument_type"), entry.get("exchange"))
+        info = self._info(symbol, text["name"], text["currency"], text["instrument_type"], text["exchange"])
         return closes, info, entry["fetched_at"]
 
     def _write_cache(self, symbol: str, start: date, end: date, closes: pd.Series,
@@ -180,6 +214,14 @@ class YFinanceProvider:
         if not (idx == idx.normalize()).all():
             return  # leave odd timestamps to the data policy, uncached
         dates = [ts.date() for ts in idx]
+        vals = closes.to_numpy(dtype=float)
+        # Only cache what the data policy would accept unchanged on a fresh
+        # fetch: no duplicate dates, no infinite or non-positive prices (NaN
+        # is a missing observation and round-trips as null).
+        if len(set(dates)) != len(dates):
+            return
+        if (np.isinf(vals) | (np.isfinite(vals) & (vals <= 0))).any():
+            return
         if end not in dates or not math.isfinite(float(closes.iloc[dates.index(end)])):
             return  # incomplete: no close yet for the last completed session
         settle = datetime.combine(end, CACHE_SETTLE_TIME, tzinfo=cal.EXCHANGE_TZ)
@@ -194,8 +236,8 @@ class YFinanceProvider:
             "currency": info.currency,
             "instrument_type": info.instrument_type,
             "exchange": info.exchange,
-            "closes": {d.isoformat(): (float(v) if math.isfinite(float(v)) else None)
-                       for d, v in zip(dates, closes.to_numpy(dtype=float))},
+            "closes": {d.isoformat(): (float(v) if math.isfinite(v) else None)
+                       for d, v in zip(dates, vals)},
         }
         try:
             self.cache_dir.mkdir(parents=True, exist_ok=True)
@@ -229,37 +271,33 @@ class YFinanceProvider:
                 log.warning("fetch %s attempt %d failed: %s", symbol, attempt + 1, e)
                 continue
             fetched_at = self._now()
-            info = SecurityInfo(symbol, raw.name or symbol, raw.currency, raw.instrument_type,
-                                raw.exchange)
+            info = self._info(symbol, raw.name, raw.currency, raw.instrument_type, raw.exchange)
             closes = pd.Series(raw.closes, dtype=float)
             self._write_cache(symbol, start, end, closes, info, fetched_at)
             return closes, info, fetched_at.isoformat(), False
         if isinstance(last_error, RateLimited):
-            raise ProviderUnavailableError(
-                "rate_limited",
-                "Yahoo Finance is rate limiting requests. Wait a few minutes and try again.",
-                [symbol],
-            )
-        raise ProviderUnavailableError(
-            "upstream_error",
-            f"Could not reach Yahoo Finance after {self.attempts} attempts. "
-            "Check the connection and try again.",
-            [symbol],
-        )
+            raise ProviderUnavailableError([ProviderFailure(
+                symbol, "rate_limited",
+                f"Yahoo Finance rate limited the request for {symbol} after {self.attempts} attempts.",
+                "Wait a few minutes and try again.")])
+        raise ProviderUnavailableError([ProviderFailure(
+            symbol, "upstream_error",
+            f"Could not retrieve {symbol} from Yahoo Finance after {self.attempts} attempts.",
+            "Check the internet connection and try again.")])
 
     def fetch(self, symbols: list[str], start: date, end: date) -> PriceBatch:
         closes: dict[str, pd.Series] = {}
         info: dict[str, SecurityInfo] = {}
         fetched: list[str] = []
         hits = 0
-        failures: list[ProviderUnavailableError] = []
+        failures: list[ProviderFailure] = []
         with ThreadPoolExecutor(max_workers=self.max_workers) as pool:
             futures = {s: pool.submit(self._fetch_one, s, start, end) for s in symbols}
             for s, fut in futures.items():
                 try:
                     res = fut.result()
                 except ProviderUnavailableError as e:
-                    failures.append(e)
+                    failures.extend(e.failures)
                     continue
                 if res is None:
                     continue  # data policy reports unknown_symbol
@@ -268,9 +306,6 @@ class YFinanceProvider:
                 fetched.append(f_at)
                 hits += int(from_cache)
         if failures:
-            code = "rate_limited" if any(f.code == "rate_limited" for f in failures) else "upstream_error"
-            first = next(f for f in failures if f.code == code)
-            raise ProviderUnavailableError(code, first.message,
-                                           [s for f in failures for s in f.symbols])
+            raise ProviderUnavailableError(failures)
         return PriceBatch(closes, info, adjustment=ADJUSTMENT,
                           retrieved_at=min(fetched) if fetched else None, cache_hits=hits)
