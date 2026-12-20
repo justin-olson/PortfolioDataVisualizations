@@ -8,9 +8,12 @@ pip install -r requirements.txt
 python -m pytest -q                  # offline unit tests (synthetic prices)
 python -m benchmark.run fetch        # yfinance snapshot -> .cache/ (git-ignored, never committed)
 python -m benchmark.run dev          # development run + candidate selection -> results/m3-development.json
-git add results/m3-development.json && git commit -m "..."   # freezes the candidate
+git add results/m3-development.json            # commit it: this freezes the candidate
+git commit -m "Record development run"
 python -m benchmark.run holdout      # one-shot holdout + promotion gate -> results/m3-holdout.json
 ```
+
+Commands are one per line so they also work in Windows PowerShell 5, which rejects `&&`. On Windows use `python` and activate a venv with `.venv\Scripts\Activate.ps1`.
 
 `holdout` refuses to run if the development result is missing, uncommitted or modified, or if it was produced from a different pre-registration or data snapshot. Once a holdout result exists it is a one-shot evaluation; `--rerun` exists only to reproduce it.
 
