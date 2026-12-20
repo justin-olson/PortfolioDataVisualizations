@@ -176,3 +176,62 @@ def test_origin_excluded_when_window_fails_policy():
     prices["X"] = w[~gap | (np.arange(len(w)) % 10 != 0)]  # ~10% missing closes in window
     r = evaluate_origin(prices, PF, ORIGIN)
     assert not r.matched and any("A window" in x for x in r.reasons)
+
+
+# ---------------- review fixes: thin holdout, guard order, verify ----------------
+
+def test_gate_fails_cleanly_with_zero_or_few_matched_origins():
+    prices = _synthetic(["X", "Y", "Z"])
+    origins = [o for o in build_grid(PRE) if o.origin.year == 2006][:2]
+    results = [evaluate_origin(prices, PF, o) for o in origins]
+    s = summarize(results, PF, ["g"], bootstrap=True)  # 2 origins < one block of 3
+    assert s["matched_origins"] == 2 and s["models"]["M1"]["bootstrap_upper_95"] is None
+    gate = holdout_gate(s, "M1")
+    assert not gate["promoted"] and gate["criteria"]["3_bootstrap_upper"] == {"value": None, "pass": False}
+    assert "Inconclusive" in gate["note"]
+    empty = summarize([], PF, ["g"], bootstrap=True)
+    gate0 = holdout_gate(empty, "M1")
+    assert not gate0["promoted"] and gate0["matched_origins"] == 0
+    assert all(c["value"] is None for k, c in gate0["criteria"].items() if k != "1_min_origins")
+
+
+def _guarded_main(monkeypatch, tmp_path, dev_artifact, step, hold_artifact=None):
+    import json as _json
+
+    from benchmark import run as runmod
+
+    dev, hold = tmp_path / "dev.json", tmp_path / "hold.json"
+    dev.write_text(_json.dumps(dev_artifact))
+    if hold_artifact is not None:
+        hold.write_text(_json.dumps(hold_artifact))
+    calls = []
+    monkeypatch.setattr(runmod, "DEV_OUT", dev)
+    monkeypatch.setattr(runmod, "HOLD_OUT", hold)
+    monkeypatch.setattr(runmod, "RESULTS", tmp_path)
+    monkeypatch.setattr(runmod, "_require_clean_tree", lambda: None)
+    monkeypatch.setattr(runmod, "_committed_and_clean", lambda p: True)
+    monkeypatch.setattr(runmod.data_mod, "load", lambda pre: ({}, {"snapshot_sha256": "snap",
+                                                                    "downloaded_at_utc": "t", "yfinance_version": "v"}))
+    monkeypatch.setattr(runmod, "_holdout", lambda *a: calls.append(a) or {"gate": {}, "code_commit": "new", "x": 2})
+    return runmod, calls, hold
+
+
+def test_holdout_refuses_mismatched_inputs_before_any_evaluation(monkeypatch, tmp_path):
+    bad = {"prereg_sha256": "other", "data_snapshot_sha256": "snap", "selection": {"candidate": "M1"}}
+    runmod, calls, hold = _guarded_main(monkeypatch, tmp_path, bad, "holdout")
+    with pytest.raises(SystemExit, match="prereg_sha256"):
+        runmod.main(["holdout"])
+    assert calls == [] and not hold.exists()
+
+
+def test_verify_compares_without_overwriting(monkeypatch, tmp_path):
+    dev = {"prereg_sha256": PRE.sha256, "data_snapshot_sha256": "snap", "selection": {"candidate": "M1"}}
+    committed = {**dev, "code_commit": "old", "x": 1, "gate": {}}
+    runmod, calls, hold = _guarded_main(monkeypatch, tmp_path, dev, "verify", committed)
+    before = hold.read_text()
+    with pytest.raises(SystemExit):
+        runmod.main(["verify"])  # x differs -> failure
+    assert len(calls) == 1 and hold.read_text() == before
+    with pytest.raises(SystemExit, match="one-shot"):
+        runmod.main(["holdout"])  # existing result is never replaced
+    assert hold.read_text() == before

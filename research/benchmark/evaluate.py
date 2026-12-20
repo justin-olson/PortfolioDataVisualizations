@@ -95,7 +95,9 @@ def summarize(results: list[OriginResult], portfolios: list[Portfolio], groups: 
             deltas = np.array([per_origin_delta(r, m, pids) for r in matched])
             entry["mean_delta"] = float(deltas.mean())
             if bootstrap:
-                entry["bootstrap_upper_95"] = block_bootstrap_upper(deltas)
+                # Unavailable (None) when there are too few origins for one block.
+                entry["bootstrap_upper_95"] = (
+                    block_bootstrap_upper(deltas) if deltas.size >= BOOT_BLOCK else None)
         out["models"][m] = entry
     for r in matched:
         out["per_origin"].append({
@@ -125,17 +127,34 @@ def select_on_development(dev: dict) -> dict:
 
 
 def holdout_gate(hold: dict, candidate: str | None) -> dict:
-    """All five pre-registered promotion criteria for the frozen candidate."""
+    """All five pre-registered promotion criteria for the frozen candidate.
+
+    Never raises on thin data: a statistic that cannot be computed (too few
+    matched origins) is reported as None and its criterion fails.
+    """
     if candidate is None:
         return {"candidate": None, "promoted": False,
                 "note": "No candidate passed development; M0 remains the default."}
-    e = hold["models"][candidate]
-    crit = {
-        "1_min_origins": {"value": hold["matched_origins"], "pass": hold["matched_origins"] >= MIN_HOLDOUT_ORIGINS},
-        "2_mean_delta": {"value": e["mean_delta"], "pass": e["mean_delta"] <= DELTA_BAR},
-        "3_bootstrap_upper": {"value": e["bootstrap_upper_95"], "pass": e["bootstrap_upper_95"] < 0},
-        "4_calibration": {"value": e["calibration_ratio"], "pass": CAL_LOW <= e["calibration_ratio"] <= CAL_HIGH},
-        "5_group_max_delta": {"value": max(g["mean_delta"] for g in e["groups"].values()),
-                              "pass": all(g["mean_delta"] <= GROUP_MAX_DELTA for g in e["groups"].values())},
+    n = hold["matched_origins"]
+    e = hold.get("models", {}).get(candidate)
+
+    def crit(value, ok):
+        return {"value": value, "pass": value is not None and bool(ok(value))}
+
+    groups = (e or {}).get("groups", {})
+    group_deltas = [g["mean_delta"] for g in groups.values()] or None
+    criteria = {
+        "1_min_origins": crit(n, lambda v: v >= MIN_HOLDOUT_ORIGINS),
+        "2_mean_delta": crit((e or {}).get("mean_delta"), lambda v: v <= DELTA_BAR),
+        "3_bootstrap_upper": crit((e or {}).get("bootstrap_upper_95"), lambda v: v < 0),
+        "4_calibration": crit((e or {}).get("calibration_ratio"), lambda v: CAL_LOW <= v <= CAL_HIGH),
+        "5_group_max_delta": crit(max(group_deltas) if group_deltas else None,
+                                  lambda v: v <= GROUP_MAX_DELTA),
     }
-    return {"candidate": candidate, "criteria": crit, "promoted": all(c["pass"] for c in crit.values())}
+    out = {"candidate": candidate, "matched_origins": n,
+           "excluded_origins": len(hold.get("excluded_origins", [])),
+           "criteria": criteria, "promoted": all(c["pass"] for c in criteria.values())}
+    if n < MIN_HOLDOUT_ORIGINS:
+        out["note"] = (f"Inconclusive: {n} matched origins, fewer than {MIN_HOLDOUT_ORIGINS}; "
+                       "M0 remains the default.")
+    return out

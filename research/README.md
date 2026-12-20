@@ -11,11 +11,12 @@ python -m benchmark.run dev          # development run + candidate selection -> 
 git add results/m3-development.json            # commit it: this freezes the candidate
 git commit -m "Record development run"
 python -m benchmark.run holdout      # one-shot holdout + promotion gate -> results/m3-holdout.json
+python -m benchmark.run verify       # recompute the holdout and compare with the committed result; writes nothing
 ```
 
 Commands are one per line so they also work in Windows PowerShell 5, which rejects `&&`. On Windows use `python` and activate a venv with `.venv\Scripts\Activate.ps1`.
 
-`holdout` refuses to run if the development result is missing, uncommitted or modified, or if it was produced from a different pre-registration or data snapshot. Once a holdout result exists it is a one-shot evaluation; `--rerun` exists only to reproduce it.
+`dev`, `holdout` and `verify` refuse to run when `backend/` or `research/` has uncommitted changes (results excepted), so the recorded commit is the code that ran. `holdout` checks the frozen development result before computing any holdout forecast or loss: it must be committed and unmodified, and its pre-registration and data snapshot hashes must match. `holdout` also runs only once and never replaces an existing result. `verify` recomputes it and fails on any difference other than runtime and commit id. With fewer matched origins than the gate needs, unavailable statistics are reported as `null` and the gate fails as inconclusive instead of raising.
 
 The result files hold summary statistics only (per-origin cross-sectional QLIKE averages and aggregates). They contain no prices or returns.
 
