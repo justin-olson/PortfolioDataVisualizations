@@ -52,6 +52,7 @@ def _committed_and_clean(path: Path) -> bool:
 
 
 VOLATILE_KEYS = {"runtime_seconds", "code_commit"}
+GATE_DECISION_KEYS = ("candidate", "criteria", "promoted")
 
 
 def _tree_clean() -> bool:
@@ -143,7 +144,11 @@ def main(argv: list[str] | None = None) -> None:
     _check_frozen(committed, pre, manifest, "committed holdout result")
     fresh = json.loads(json.dumps(_holdout(pre, prices, manifest, dev)))
     diffs = sorted(k for k in set(committed) | set(fresh)
-                   if k not in VOLATILE_KEYS and committed.get(k) != fresh.get(k))
+                   if k not in VOLATILE_KEYS | {"gate"} and committed.get(k) != fresh.get(k))
+    # The gate gained informational fields after the holdout ran; its decision
+    # (candidate, every criterion value and pass flag, promotion) must match.
+    diffs += [f"gate.{k}" for k in GATE_DECISION_KEYS
+              if committed.get("gate", {}).get(k) != fresh.get("gate", {}).get(k)]
     print(json.dumps({"committed_code_commit": committed["code_commit"], "current_code_commit": fresh["code_commit"],
                       "identical": not diffs, "differing_keys": diffs}, indent=2))
     if diffs:
