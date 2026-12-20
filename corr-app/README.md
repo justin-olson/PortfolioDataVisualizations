@@ -1,70 +1,45 @@
-# Getting Started with Create React App
+# Portfolio Risk Explorer: web app
 
-This project was bootstrapped with [Create React App](https://github.com/facebook/create-react-app).
+React + Vite single-page app for the risk analysis served by `../backend`.
+All numbers come from the backend; the app does no risk math of its own, so
+the baseline, the what-if scenario and the heatmap always share one covariance
+estimate.
 
-## Available Scripts
+## Run
 
-In the project directory, you can run:
+Start the API first (see `../backend/README.md`), then:
 
-### `npm start`
+```bash
+cd corr-app
+npm ci
+npm run dev        # http://localhost:5173, proxies /api to http://127.0.0.1:8000
+npm test           # deterministic smoke tests, API mocked with fixture responses
+npm run build      # production bundle in dist/
+```
 
-Runs the app in the development mode.\
-Open [http://localhost:3000](http://localhost:3000) to view it in your browser.
+Set `PRE_API_URL` to proxy to a different backend address.
+Start the backend with `PRE_PROVIDER=fixture` to work fully offline on the
+labeled synthetic demo data.
 
-The page will reload when you make changes.\
-You may also see any lint errors in the console.
+## Screens
 
-### `npm test`
+1. **Portfolio**: ticker and weight rows (1–20, percent), lookup on blur,
+   explicit *Equal weight* and *Scale to 100%* actions. Analysis is blocked
+   until weights total 100% (±0.01 pp); nothing is normalized implicitly.
+2. **Summary**: historical annualized volatility with its label and
+   "Historical estimate, not a forecast.", data window, return count, source.
+3. **Where the risk comes from**: ranked table of weight, standalone
+   volatility, signed contribution (pp) and share of risk, with weight vs.
+   risk-share bars.
+4. **Correlation**: heatmap on a fixed −1…+1 diverging scale with exact
+   values, hover detail, a display-only fade threshold, a table view, and a
+   per-holding pair list.
+5. **What if**: edit a copy of the weights; the server recomputes both
+   portfolios on the same window (`as_of` pinned to the baseline run).
+6. **Methodology**: estimator, data provenance and limitations.
 
-Launches the test runner in the interactive watch mode.\
-See the section about [running tests](https://facebook.github.io/create-react-app/docs/running-tests) for more information.
+Errors list every failing holding with its reason and a *Remove* action.
 
-### `npm run build`
-
-Builds the app for production to the `build` folder.\
-It correctly bundles React in production mode and optimizes the build for the best performance.
-
-The build is minified and the filenames include the hashes.\
-Your app is ready to be deployed!
-
-See the section about [deployment](https://facebook.github.io/create-react-app/docs/deployment) for more information.
-
-### `npm run eject`
-
-**Note: this is a one-way operation. Once you `eject`, you can't go back!**
-
-If you aren't satisfied with the build tool and configuration choices, you can `eject` at any time. This command will remove the single build dependency from your project.
-
-Instead, it will copy all the configuration files and the transitive dependencies (webpack, Babel, ESLint, etc) right into your project so you have full control over them. All of the commands except `eject` will still work, but they will point to the copied scripts so you can tweak them. At this point you're on your own.
-
-You don't have to ever use `eject`. The curated feature set is suitable for small and middle deployments, and you shouldn't feel obligated to use this feature. However we understand that this tool wouldn't be useful if you couldn't customize it when you are ready for it.
-
-## Learn More
-
-You can learn more in the [Create React App documentation](https://facebook.github.io/create-react-app/docs/getting-started).
-
-To learn React, check out the [React documentation](https://reactjs.org/).
-
-### Code Splitting
-
-This section has moved here: [https://facebook.github.io/create-react-app/docs/code-splitting](https://facebook.github.io/create-react-app/docs/code-splitting)
-
-### Analyzing the Bundle Size
-
-This section has moved here: [https://facebook.github.io/create-react-app/docs/analyzing-the-bundle-size](https://facebook.github.io/create-react-app/docs/analyzing-the-bundle-size)
-
-### Making a Progressive Web App
-
-This section has moved here: [https://facebook.github.io/create-react-app/docs/making-a-progressive-web-app](https://facebook.github.io/create-react-app/docs/making-a-progressive-web-app)
-
-### Advanced Configuration
-
-This section has moved here: [https://facebook.github.io/create-react-app/docs/advanced-configuration](https://facebook.github.io/create-react-app/docs/advanced-configuration)
-
-### Deployment
-
-This section has moved here: [https://facebook.github.io/create-react-app/docs/deployment](https://facebook.github.io/create-react-app/docs/deployment)
-
-### `npm run build` fails to minify
-
-This section has moved here: [https://facebook.github.io/create-react-app/docs/troubleshooting#npm-run-build-fails-to-minify](https://facebook.github.io/create-react-app/docs/troubleshooting#npm-run-build-fails-to-minify)
+The original D3 network view (static CSVs) is kept unchanged in
+`src/legacy/` until the new screens reach parity; open it with
+`?view=legacy-network`.

@@ -1,0 +1,300 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { analyzePortfolio, ApiError, getHealth, lookupSymbol } from './api.js';
+import { EXAMPLES, MAX_HOLDINGS } from './examples.js';
+import { equalWeights, normalizeWeights, parsePct, toFraction, totalIsValid } from './weights.js';
+import PortfolioBuilder from './components/PortfolioBuilder.jsx';
+import Summary from './components/Summary.jsx';
+import RiskTable from './components/RiskTable.jsx';
+import Heatmap from './components/Heatmap.jsx';
+import WhatIf from './components/WhatIf.jsx';
+import Methodology from './components/Methodology.jsx';
+import Issues from './components/Issues.jsx';
+import './App.css';
+
+let nextId = 1;
+const row = (ticker = '', weight = '') => ({ id: nextId++, ticker, weight });
+const norm = (t) => t.trim().toUpperCase();
+
+function holdingsFrom(rows) {
+  return rows.map((r) => ({ ticker: norm(r.ticker), weight: toFraction(parsePct(r.weight)) }));
+}
+
+function keyOf(holdings, source) {
+  return JSON.stringify([source, holdings]);
+}
+
+function toErrorState(e, symbolsInPortfolio) {
+  if (e instanceof ApiError) {
+    return {
+      message: e.message,
+      code: e.code,
+      issues: e.issues,
+      removable: e.issues.map((i) => i.symbol).filter((s) => s && symbolsInPortfolio.includes(s)),
+    };
+  }
+  return { message: String(e?.message || e), issues: [] };
+}
+
+export const SCENARIO_DEBOUNCE_MS = 250;
+
+export default function App() {
+  const [source, setSource] = useState('market');
+  const [serverDown, setServerDown] = useState(false);
+  const [marketAvailable, setMarketAvailable] = useState(true);
+  const [rows, setRows] = useState(() => [row(), row()]);
+  const [lookups, setLookups] = useState({});
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(null);
+  const [analysis, setAnalysis] = useState(null); // {result, holdings, source, key}
+  const [revised, setRevised] = useState(false);
+  const [selected, setSelected] = useState(null);
+  const [scenWeights, setScenWeights] = useState({});
+  const [scen, setScen] = useState({ key: null, result: null, error: null });
+  const lookupSeq = useRef({});
+
+  useEffect(() => {
+    const ctl = new AbortController();
+    getHealth(ctl.signal)
+      .then((h) => {
+        setSource(h.default_source || 'market');
+        // A server started with PRE_PROVIDER=fixture has no market source.
+        setMarketAvailable(!h.sources?.market?.demo);
+      })
+      .catch((e) => {
+        if (e.name !== 'AbortError') setServerDown(true);
+      });
+    return () => ctl.abort();
+  }, []);
+
+  const currentKey = keyOf(holdingsFrom(rows), source);
+  const stale = analysis !== null && analysis.key !== currentKey;
+
+  const runAnalysis = useCallback(async (rowsToRun, src) => {
+    const holdings = holdingsFrom(rowsToRun);
+    setBusy(true);
+    setError(null);
+    try {
+      const result = await analyzePortfolio({ holdings, source: src });
+      setAnalysis({ result, holdings, source: src, key: keyOf(holdings, src) });
+      setRevised(false);
+      setSelected(null);
+      setScenWeights(Object.fromEntries(rowsToRun.map((r) => [norm(r.ticker), String(r.weight).trim()])));
+      setScen({ key: null, result: null, error: null });
+    } catch (e) {
+      setAnalysis(null);
+      setError(toErrorState(e, holdings.map((h) => h.ticker)));
+    } finally {
+      setBusy(false);
+    }
+  }, []);
+
+  // Scenario: recompute on the server (same covariance) shortly after edits.
+  const scenarioHoldings = useMemo(() => {
+    if (!analysis) return null;
+    const syms = analysis.result.symbols;
+    const vals = syms.map((s) => parsePct(scenWeights[s]));
+    if (!totalIsValid(vals)) return null;
+    return syms.map((s, i) => ({ ticker: s, weight: toFraction(vals[i]) }));
+  }, [analysis, scenWeights]);
+  const scenKey = scenarioHoldings ? JSON.stringify(scenarioHoldings) : null;
+
+  useEffect(() => {
+    if (!analysis || !scenarioHoldings) return undefined;
+    const ctl = new AbortController();
+    const timer = setTimeout(async () => {
+      try {
+        const res = await analyzePortfolio(
+          {
+            holdings: analysis.holdings,
+            scenario: scenarioHoldings,
+            source: analysis.source,
+            asOf: analysis.result.data.as_of,
+          },
+          ctl.signal,
+        );
+        // If the provider revised prices since the baseline ran, the baseline
+        // changes too: show the new one and say so rather than mix estimates.
+        if (res.baseline.volatility !== analysis.result.baseline.volatility) {
+          setAnalysis((a) => ({ ...a, result: { ...res, scenario: null } }));
+          setRevised(true);
+        }
+        setScen({ key: JSON.stringify(scenarioHoldings), result: res, error: null });
+      } catch (e) {
+        if (e.name === 'AbortError') return;
+        setScen({ key: JSON.stringify(scenarioHoldings), result: null, error: e.message });
+      }
+    }, SCENARIO_DEBOUNCE_MS);
+    return () => {
+      clearTimeout(timer);
+      ctl.abort();
+    };
+    // scenKey captures scenarioHoldings by value
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [analysis, scenKey]);
+
+  function changeRow(id, patch) {
+    setRows((rs) => rs.map((r) => (r.id === id ? { ...r, ...patch } : r)));
+  }
+
+  function blurTicker(id) {
+    const r = rows.find((x) => x.id === id);
+    const t = r ? norm(r.ticker) : '';
+    if (!t) return;
+    const k = `${source}:${t}`;
+    if (lookups[t]?.source === source && lookups[t].state !== 'error') return;
+    const seq = (lookupSeq.current[k] || 0) + 1;
+    lookupSeq.current[k] = seq;
+    setLookups((l) => ({ ...l, [t]: { state: 'checking', source } }));
+    lookupSymbol(t, source)
+      .then((res) => {
+        if (lookupSeq.current[k] !== seq) return;
+        setLookups((l) => ({
+          ...l,
+          [t]: res.valid
+            ? { state: 'ok', name: res.name || t, source }
+            : { state: 'error', reason: res.issues[0]?.reason || 'Not available.', source },
+        }));
+      })
+      .catch((e) => {
+        if (lookupSeq.current[k] !== seq) return;
+        setLookups((l) => ({ ...l, [t]: { state: 'error', reason: e.message, source } }));
+      });
+  }
+
+  function removeRow(id) {
+    setRows((rs) => rs.filter((r) => r.id !== id));
+  }
+
+  function removeSymbolAndRerun(sym) {
+    const remaining = rows.filter((r) => norm(r.ticker) !== sym);
+    setRows(remaining);
+    setError(null);
+    if (remaining.length && totalIsValid(remaining.map((r) => parsePct(r.weight)))) {
+      runAnalysis(remaining, source);
+    }
+  }
+
+  function equalWeight() {
+    const w = equalWeights(rows.length);
+    setRows((rs) => rs.map((r, i) => ({ ...r, weight: String(w[i]) })));
+  }
+
+  function normalize() {
+    const n = normalizeWeights(rows.map((r) => parsePct(r.weight)));
+    if (n) setRows((rs) => rs.map((r, i) => ({ ...r, weight: String(n[i]) })));
+  }
+
+  function loadExample() {
+    setRows(EXAMPLES[source].map(([t, w]) => row(t, w)));
+    setError(null);
+  }
+
+  function switchSource(next) {
+    setSource(next);
+    setLookups({});
+    setError(null);
+  }
+
+  const result = analysis?.result;
+  const scenarioResult = scen.key === scenKey ? scen.result : null;
+  const scenarioPending = Boolean(scenarioHoldings) && scen.key !== scenKey;
+
+  return (
+    <div className="app">
+      <header className="app-header">
+        <div>
+          <h1>Portfolio Risk Explorer</h1>
+          <p className="hint">Where is the risk in this portfolio, and what changes if I resize a holding?</p>
+        </div>
+        <fieldset className="source">
+          <legend>Data</legend>
+          <label>
+            <input
+              type="radio"
+              name="source"
+              checked={source === 'market'}
+              disabled={!marketAvailable}
+              onChange={() => switchSource('market')}
+            />{' '}
+            Market data{!marketAvailable && ' (off on this server)'}
+          </label>
+          <label>
+            <input type="radio" name="source" checked={source === 'demo'} onChange={() => switchSource('demo')} />{' '}
+            Demo (synthetic)
+          </label>
+        </fieldset>
+      </header>
+      {serverDown && (
+        <p className="banner error" role="alert">
+          Cannot reach the analysis server. Start the backend (see README) and reload.
+        </p>
+      )}
+      <main className="layout">
+        <div className="side">
+          <PortfolioBuilder
+            rows={rows}
+            lookups={Object.fromEntries(Object.entries(lookups).filter(([, v]) => v.source === source))}
+            onChangeRow={changeRow}
+            onBlurTicker={blurTicker}
+            onRemoveRow={removeRow}
+            onAddRow={() => rows.length < MAX_HOLDINGS && setRows((rs) => [...rs, row()])}
+            onEqualWeight={equalWeight}
+            onNormalize={normalize}
+            onLoadExample={loadExample}
+            onAnalyze={() => runAnalysis(rows, source)}
+            busy={busy}
+            source={source}
+          />
+          <p className="hint disclaimer">
+            Examples are demonstrations, not investment suggestions. Nothing here is a recommendation to buy or sell.
+          </p>
+        </div>
+        <div className="main">
+          <Issues error={error} onRemove={removeSymbolAndRerun} />
+          {!result && !error && (
+            <section className="panel empty">
+              <p>
+                Enter holdings and select <strong>Analyze risk</strong>, or load the example portfolio.
+              </p>
+            </section>
+          )}
+          {result && (
+            <>
+              {revised && (
+                <p className="banner stale" role="status">
+                  Prices were revised by the data provider since your first analysis. The current figures use the
+                  updated data for both portfolios.
+                </p>
+              )}
+              <Summary result={result} stale={stale} />
+              <RiskTable block={result.baseline} selected={selected} onSelect={setSelected} />
+              <Heatmap
+                symbols={result.symbols}
+                correlation={result.correlation}
+                reason={result.correlation_unavailable_reason}
+                block={result.baseline}
+                selected={selected}
+                onSelect={setSelected}
+              />
+              <WhatIf
+                baseline={result.baseline}
+                symbols={result.symbols}
+                weights={scenWeights}
+                onChange={setScenWeights}
+                onReset={() =>
+                  setScenWeights(
+                    Object.fromEntries(result.baseline.holdings.map((h) => [h.ticker, String(+(h.weight * 100).toFixed(6))])),
+                  )
+                }
+                result={scenarioResult}
+                pending={scenarioPending}
+                error={scen.key === scenKey ? scen.error : null}
+              />
+              <Methodology result={result} />
+            </>
+          )}
+        </div>
+      </main>
+    </div>
+  );
+}
