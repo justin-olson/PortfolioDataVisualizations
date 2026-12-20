@@ -349,6 +349,7 @@ export default function App() {
               />
               <WhatIf
                 baseline={result.baseline}
+                forecastModel={result.forecast_model}
                 symbols={result.symbols}
                 weights={scenWeights}
                 onChange={setScenWeights}

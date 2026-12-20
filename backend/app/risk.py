@@ -1,7 +1,9 @@
 """Pure risk calculations: returns, covariance, correlation, attribution.
 
-All reported risk outputs derive from one annualized covariance matrix S.
-Nothing here rounds, normalizes weights, or drops holdings.
+All historical risk outputs (volatility, attribution, correlation) derive from
+one annualized covariance matrix S. The forward forecast is a separate,
+separately labeled estimate on the same return window; it covers portfolio
+volatility only. Nothing here rounds, normalizes weights, or drops holdings.
 
 Definitions (spec Appendix A):
     daily simple return  r_t = P_t / P_{t-1} - 1
@@ -11,6 +13,14 @@ Definitions (spec Appendix A):
     standalone vol_i     = sqrt(S_ii)
     RC_i                 = w_i (S w)_i / sigma_p      (sum_i RC_i = sigma_p)
     fraction_i           = RC_i / sigma_p             (sum_i fraction_i = 1)
+
+Forward forecast (milestone 3, promoted M1; docs/research/m3-results.md):
+    C_H                  EWMA daily covariance, held constant over H = 21 sessions
+    f                    = w' C_H w                   (daily variance)
+    21-session vol       = sqrt(H f)
+    annualized equiv.    = sqrt(252 f)
+f is computed as the EWMA variance of the portfolio return series R w, which
+is the same quantity, so that offsetting holdings cancel in the returns.
 """
 
 from __future__ import annotations
@@ -26,7 +36,8 @@ TRADING_DAYS_PER_YEAR = 252
 # diversification). The relative term makes the cutoff scale-aware, so a
 # nearly hedged portfolio whose remaining volatility is rounding noise does not
 # get meaningless shares. Signed contributions are still reported whenever
-# volatility is positive.
+# volatility is positive. The forecast applies the same cutoff to its
+# annualized equivalent and reports no forecast below it.
 VOLATILITY_EPSILON = 1e-12
 RELATIVE_VOLATILITY_EPSILON = 1e-10
 # Variances at or below this (annualized) make correlation undefined.
@@ -125,14 +136,23 @@ def _check_weights(w: np.ndarray, n: int) -> None:
         raise RiskInputError("weights must be finite")
 
 
+def _negligible(vol: float, w: np.ndarray, standalone: np.ndarray) -> bool:
+    """Annualized volatility indistinguishable from rounding noise at this scale.
+
+    ``standalone`` holds annualized standalone volatilities; their weighted sum
+    is the volatility the portfolio would have with no diversification.
+    """
+    gross = float(np.abs(w) @ standalone)
+    return vol <= max(VOLATILITY_EPSILON, RELATIVE_VOLATILITY_EPSILON * gross)
+
+
 def _attribute(w: np.ndarray, marginal: np.ndarray, variance: float, standalone: np.ndarray) -> PortfolioRisk:
     # PSD within tolerance can still give a tiny negative quadratic form.
     vol = float(np.sqrt(max(variance, 0.0)))
     if vol == 0.0:
         return PortfolioRisk(w, vol, standalone, np.zeros_like(w), None)
     rc = w * marginal / vol
-    gross = float(np.abs(w) @ standalone)
-    negligible = vol <= max(VOLATILITY_EPSILON, RELATIVE_VOLATILITY_EPSILON * gross)
+    negligible = _negligible(vol, w, standalone)
     return PortfolioRisk(w, vol, standalone, rc, None if negligible else rc / vol)
 
 
@@ -174,3 +194,89 @@ def portfolio_risk_from_returns(weights: np.ndarray, returns: np.ndarray) -> Por
     marginal = scale * (centered.T @ p)
     standalone = np.sqrt(np.clip(np.diag(S), 0.0, None))
     return _attribute(w, marginal, scale * float(p @ p), standalone)
+
+
+# Promoted forecast model (M1). Fixed by the milestone 3 pre-registration;
+# changing any of these needs a new pre-registration and a fresh holdout.
+EWMA_LAMBDA = 0.94
+EWMA_INIT_RETURNS = 20
+FORECAST_HORIZON_SESSIONS = 21
+
+
+def ewma_covariance(
+    returns: np.ndarray, lam: float = EWMA_LAMBDA, init: int = EWMA_INIT_RETURNS
+) -> np.ndarray:
+    """EWMA daily covariance: the benchmark's M1, behind the product forecast.
+
+    Mean convention (pre-registered): the seed is the centered n-1 sample
+    covariance of the first ``init`` retained returns; every later update is
+    zero-mean, C <- lam*C + (1-lam) r r' with r not demeaned. Only retained
+    (complete-case) returns update the estimate, so a dropped session gets no
+    update. ``research/benchmark/models.py`` calls this function, and
+    ``forecast_volatility_from_returns`` evaluates w' C w for it from the
+    portfolio return series; research tests check that the two agree.
+    """
+    r = _ewma_input(returns, init)
+    cov = sample_covariance(r[:init])
+    for row in r[init:]:
+        cov = lam * cov + (1.0 - lam) * np.outer(row, row)
+    return (cov + cov.T) / 2.0
+
+
+def _ewma_input(returns: np.ndarray, init: int) -> np.ndarray:
+    r = np.asarray(returns, dtype=float)
+    if r.ndim != 2 or r.shape[0] <= init:
+        raise RiskInputError(f"EWMA needs more than {init} returns")
+    if not np.all(np.isfinite(r)):
+        raise RiskInputError("returns must be complete-case and finite")
+    return r
+
+
+def _ewma_variances(series: np.ndarray, lam: float, init: int) -> np.ndarray:
+    """EWMA variance of each column: the diagonal of ``ewma_covariance(series)``."""
+    v = np.var(series[:init], axis=0, ddof=1)  # centered n-1 seed
+    for row in series[init:]:
+        v = lam * v + (1.0 - lam) * row * row  # zero-mean update
+    return v
+
+
+@dataclass(frozen=True)
+class VolatilityForecast:
+    daily_variance: float  # f = w' C w
+    horizon_sessions: int
+    horizon_volatility: float  # sqrt(H f), not annualized
+    annualized_volatility: float  # sqrt(252 f)
+
+
+def forecast_volatility_from_returns(
+    weights: np.ndarray, returns: np.ndarray, horizon: int = FORECAST_HORIZON_SESSIONS
+) -> VolatilityForecast | None:
+    """Portfolio volatility forecast f = w' C w, with C = ewma_covariance(returns).
+
+    Computed as the EWMA variance of the portfolio return series p = R w. Term
+    by term this is the same quantity: the centered n-1 seed variance of p is
+    w' C_seed w, and each update adds (1 - lambda) (r'w)^2. Offsetting holdings
+    then cancel in the returns themselves; the quadratic form on a precomputed
+    matrix would leave a small positive residue for a fully hedged portfolio.
+
+    Returns None when the forecast is not positive, or when its annualized
+    equivalent is below the rounding-noise cutoff the historical shares use.
+    The benchmark treats a non-positive forecast as invalid, so the product
+    shows no number instead of a zero.
+    """
+    R = _ewma_input(returns, EWMA_INIT_RETURNS)
+    w = np.asarray(weights, dtype=float)
+    _check_weights(w, R.shape[1])
+    v = _ewma_variances(np.column_stack([R, R @ w]), EWMA_LAMBDA, EWMA_INIT_RETURNS)
+    f = float(v[-1])
+    if not np.isfinite(f) or f <= 0.0:
+        return None
+    standalone = np.sqrt(TRADING_DAYS_PER_YEAR * v[:-1])
+    if _negligible(float(np.sqrt(TRADING_DAYS_PER_YEAR * f)), w, standalone):
+        return None
+    return VolatilityForecast(
+        daily_variance=f,
+        horizon_sessions=horizon,
+        horizon_volatility=float(np.sqrt(horizon * f)),
+        annualized_volatility=float(np.sqrt(TRADING_DAYS_PER_YEAR * f)),
+    )

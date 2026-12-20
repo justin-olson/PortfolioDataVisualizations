@@ -24,7 +24,7 @@ The result files hold summary statistics only (per-origin cross-sectional QLIKE 
 | --- | --- |
 | `benchmark/config.py` | Loads the frozen pre-registration and records its SHA-256 |
 | `benchmark/grid.py` | Non-overlapping 21-session origin grid and the development/holdout split |
-| `benchmark/models.py` | M0 (production `sample_covariance`), M1 EWMA (λ = 0.94, zero-mean updates after an n−1 seed), M2 scikit-learn Ledoit–Wolf |
+| `benchmark/models.py` | M0 (production `sample_covariance`), M1 EWMA (production `ewma_covariance` since its promotion; λ = 0.94, zero-mean updates after an n−1 seed), M2 scikit-learn Ledoit–Wolf |
 | `benchmark/walkforward.py` | Per-origin, per-portfolio windows via `build_return_window`, forecasts f = wᵀCw, realized targets y |
 | `benchmark/evaluate.py` | QLIKE, paired Δ, calibration, moving-block bootstrap, development selection, holdout gate |
 | `benchmark/data.py` | yfinance download, local cache and snapshot hash |

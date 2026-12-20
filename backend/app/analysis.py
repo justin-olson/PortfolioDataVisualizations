@@ -14,13 +14,18 @@ from .data_policy import (
     ReturnWindow,
     build_return_window,
 )
-from .portfolio import Portfolio, InputIssue, PortfolioInputError
+from .portfolio import WEIGHT_SUM_TOLERANCE, Portfolio, InputIssue, PortfolioInputError
 from .providers import PriceBatch, PriceProvider, instrument_issue
 from .risk import (
+    EWMA_INIT_RETURNS,
+    EWMA_LAMBDA,
+    FORECAST_HORIZON_SESSIONS,
     TRADING_DAYS_PER_YEAR,
     PortfolioRisk,
+    VolatilityForecast,
     annualize_covariance,
     correlation_from_covariance,
+    forecast_volatility_from_returns,
     portfolio_risk_from_returns,
     sample_covariance,
 )
@@ -43,6 +48,58 @@ MODEL = {
         "jump and tail-dependence risk.",
         "A negative risk contribution is specific to this covariance estimate and is not "
         "guaranteed protection in a market crisis.",
+    ],
+}
+
+# The milestone 3 benchmark portfolios (research/preregistration/m3-benchmark.json),
+# used only to say when a portfolio is outside what was tested. The benchmark
+# tested these fixed holdings and weights, not other combinations of the same
+# securities. A research test checks this copy against the frozen
+# pre-registration.
+BENCHMARK_PORTFOLIOS = {
+    "DE1": {"SPY": 0.6, "EFA": 0.25, "IWM": 0.15},
+    "DE2": {"XLK": 0.2, "XLF": 0.2, "XLE": 0.2, "XLV": 0.2, "XLP": 0.2},
+    "CE1": {"AAPL": 0.35, "MSFT": 0.35, "QQQ": 0.3},
+    "CE2": {"AAPL": 0.2, "MSFT": 0.2, "JPM": 0.2, "XOM": 0.2, "JNJ": 0.2},
+    "SB1": {"SPY": 0.6, "AGG": 0.4},
+    "SB2": {"QQQ": 0.5, "TLT": 0.5},
+    "MA1": {"SPY": 0.3, "EFA": 0.15, "TLT": 0.2, "IEF": 0.15, "GLD": 0.2},
+    "MA2": {"SPY": 0.25, "EFA": 0.1, "IWM": 0.05, "AGG": 0.3, "GLD": 0.15, "XLE": 0.15},
+}
+BENCHMARK_SYMBOLS = frozenset(s for p in BENCHMARK_PORTFOLIOS.values() for s in p)
+BENCHMARK_MIN_HOLDINGS = min(len(p) for p in BENCHMARK_PORTFOLIOS.values())
+BENCHMARK_MAX_HOLDINGS = max(len(p) for p in BENCHMARK_PORTFOLIOS.values())
+
+FORECAST_MODEL = {
+    "id": "ewma-0.94-21d",
+    "version": "1.0.0",
+    "status": "validated",
+    "estimator": f"EWMA covariance (lambda {EWMA_LAMBDA}) of the same daily returns: seeded with the "
+    f"sample covariance of the first {EWMA_INIT_RETURNS} returns, then updated with each later "
+    "return without subtracting a mean",
+    "label": f"Estimated volatility, next {FORECAST_HORIZON_SESSIONS} trading days",
+    "annualized_label": "Annualized equivalent",
+    "note": "Forecast of how much the portfolio may fluctuate, not of returns or losses.",
+    "horizon_sessions": FORECAST_HORIZON_SESSIONS,
+    "lambda": EWMA_LAMBDA,
+    "init_returns": EWMA_INIT_RETURNS,
+    "annualization_factor": TRADING_DAYS_PER_YEAR,
+    "volatility_units": "standard deviation as a fraction (0.03 = 3%); horizon value is not annualized",
+    "evidence": {
+        "document": "docs/research/m3-results.md",
+        "summary": "Passed all five pre-registered criteria on an untouched 2023-2025 holdout "
+        "(35 monthly origins): mean QLIKE improvement of 0.169 over the historical estimate, "
+        "forecast/realized variance ratio 1.04.",
+    },
+    "limitations": [
+        "Validated only as a portfolio volatility forecast over the next 21 trading days. It says "
+        "nothing about returns or loss size, and the risk table, heatmap and network still use the "
+        "historical estimate.",
+        "Tested on 8 portfolios of 2 to 6 long-lived, liquid US stocks and ETFs. Not tested on "
+        "small caps, single volatile names, recent listings or larger portfolios.",
+        "One 3-year holdout. Most of the gain came from reacting quickly to volatility shifts, "
+        "and the statistical margin was thin.",
+        "Volatility can change abruptly; a forecast is not a guarantee.",
     ],
 }
 
@@ -85,6 +142,66 @@ def _portfolio_block(symbols: list[str], risk: PortfolioRisk) -> dict:
         "holdings": _holdings_block(symbols, risk),
         "ranking_by_risk_contribution": _ranking(symbols, risk),
     }
+
+
+FORECAST_UNAVAILABLE = (
+    "For these weights the forecast volatility is zero or too small to tell apart from rounding "
+    "error (the holdings offset each other), so no forecast is shown."
+)
+
+
+def _add_forecast(block: dict, fc: VolatilityForecast | None, scope_notes: list[str]) -> None:
+    block["forecast"] = (
+        None
+        if fc is None
+        else {
+            "daily_variance": fc.daily_variance,
+            "horizon_sessions": fc.horizon_sessions,
+            "horizon_volatility": fc.horizon_volatility,
+            "annualized_volatility": fc.annualized_volatility,
+        }
+    )
+    block["forecast_unavailable_reason"] = FORECAST_UNAVAILABLE if fc is None else None
+    block["forecast_scope_notes"] = scope_notes
+
+
+def _is_benchmark_portfolio(held: dict[str, float]) -> bool:
+    return any(
+        held.keys() == p.keys() and all(abs(held[s] - w) <= WEIGHT_SUM_TOLERANCE for s, w in p.items())
+        for p in BENCHMARK_PORTFOLIOS.values()
+    )
+
+
+def _forecast_scope_notes(symbols: list[str], weights) -> list[str]:
+    """Plain statements of how these weights differ from what the benchmark tested.
+
+    Holdings at 0% do not affect the forecast and are not counted. Empty only
+    for one of the benchmark's own portfolios (weights within 0.01 pp).
+    """
+    held = {s: float(w) for s, w in zip(symbols, weights) if w != 0}
+    if _is_benchmark_portfolio(held):
+        return []
+    notes = [
+        f"The benchmark tested {len(BENCHMARK_PORTFOLIOS)} fixed portfolios; this combination of "
+        "holdings and weights is not one of them."
+    ]
+    n = len(held)
+    noun = "holding" if n == 1 else "holdings"
+    if n != len(symbols):
+        noun += " above 0%"
+    if not BENCHMARK_MIN_HOLDINGS <= n <= BENCHMARK_MAX_HOLDINGS:
+        notes.append(
+            f"The benchmark tested portfolios of {BENCHMARK_MIN_HOLDINGS} to "
+            f"{BENCHMARK_MAX_HOLDINGS} holdings; this one has {n} {noun}."
+        )
+    outside = [s for s in held if s not in BENCHMARK_SYMBOLS]
+    securities = f"the benchmark's {len(BENCHMARK_SYMBOLS)} securities"
+    if n == 1 and outside:
+        notes.append(f"Its only {noun} is not among {securities}.")
+    elif outside:
+        verb = "is" if len(outside) == 1 else "are"
+        notes.append(f"{len(outside)} of its {n} {noun} {verb} not among {securities}.")
+    return notes
 
 
 def _resolve_as_of(provider: PriceProvider, as_of: datetime | None) -> datetime:
@@ -203,6 +320,7 @@ def analyze(
 
     result = {
         "model": MODEL,
+        "forecast_model": FORECAST_MODEL,
         "data": {
             "provider": provider.provider_id,
             "demo": provider.is_demo,
@@ -229,9 +347,12 @@ def analyze(
         "scenario": None,
         "warnings": warnings,
     }
+    # Forward forecast: the same EWMA estimate on the same window for every portfolio.
+    base_fc = forecast_volatility_from_returns(np.array(baseline.weights), window.returns)
+    _add_forecast(result["baseline"], base_fc, _forecast_scope_notes(symbols, baseline.weights))
 
     if scenario is not None:
-        # Same symbol order, same covariance matrix, same window as baseline.
+        # Same symbol order, same covariance estimates, same window as baseline.
         by_sym = dict(zip(scenario.symbols, scenario.weights))
         w_s = np.array([by_sym[s] for s in symbols])
         scen_risk = portfolio_risk_from_returns(w_s, window.returns)
@@ -241,6 +362,16 @@ def analyze(
             s: float(scen_risk.risk_contribution[i] - base_risk.risk_contribution[i])
             for i, s in enumerate(symbols)
         }
+        scen_fc = forecast_volatility_from_returns(w_s, window.returns)
+        _add_forecast(block, scen_fc, _forecast_scope_notes(symbols, w_s))
+        block["forecast_change"] = (
+            None
+            if base_fc is None or scen_fc is None
+            else {
+                "horizon_volatility": scen_fc.horizon_volatility - base_fc.horizon_volatility,
+                "annualized_volatility": scen_fc.annualized_volatility - base_fc.annualized_volatility,
+            }
+        )
         result["scenario"] = block
 
     return result

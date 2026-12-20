@@ -12,7 +12,7 @@ from benchmark.config import Portfolio, load_prereg
 from benchmark.evaluate import (block_bootstrap_upper, holdout_gate, qlike, select_on_development,
                                 summarize)
 from benchmark.grid import build_grid, sessions_between
-from benchmark.models import m0_sample, m1_ewma, m2_ledoit_wolf
+from benchmark.models import forecast_variance, m0_sample, m1_ewma, m2_ledoit_wolf
 from benchmark.walkforward import evaluate_origin, target_variance
 
 from app.risk import sample_covariance
@@ -55,6 +55,45 @@ def test_grid_matches_preregistration():
 def test_m0_is_production_estimator():
     x = RNG.standard_normal((252, 4)) * 0.01
     assert np.array_equal(m0_sample(x), sample_covariance(x))
+
+
+def test_m1_is_the_production_forecast_estimator():
+    # The product's forecast (app.risk.ewma_covariance) must be exactly the
+    # estimator that passed the holdout, with the pre-registered parameters.
+    from app.risk import EWMA_INIT_RETURNS, EWMA_LAMBDA, FORECAST_HORIZON_SESSIONS, ewma_covariance
+
+    x = RNG.standard_normal((252, 4)) * 0.01
+    assert np.array_equal(m1_ewma(x), ewma_covariance(x))
+    assert (EWMA_LAMBDA, EWMA_INIT_RETURNS) == (0.94, 20)
+    assert FORECAST_HORIZON_SESSIONS == PRE.raw["walk_forward"]["horizon_sessions"]
+
+
+def test_product_forecast_matches_benchmark_forecast_variance():
+    # The product evaluates w' C w from the portfolio return series instead of
+    # the matrix; on every benchmark portfolio it must give the benchmark's f.
+    from app.risk import forecast_volatility_from_returns
+
+    x = RNG.standard_normal((252, len(PRE.symbols))) @ RNG.standard_normal((len(PRE.symbols),) * 2) * 0.003
+    col = {s: i for i, s in enumerate(PRE.symbols)}
+    for p in PRE.portfolios:
+        R = x[:, [col[s] for s in p.symbols]]
+        w = np.array(p.weights)
+        f = forecast_variance(m1_ewma(R), w)
+        assert forecast_volatility_from_returns(w, R).daily_variance == pytest.approx(f, rel=1e-12)
+
+
+def test_product_forecast_scope_matches_preregistered_panel():
+    # The app tells users when a portfolio is outside what was tested; its copy
+    # of the panel must match the frozen pre-registration.
+    from app.analysis import (BENCHMARK_MAX_HOLDINGS, BENCHMARK_MIN_HOLDINGS, BENCHMARK_PORTFOLIOS,
+                              BENCHMARK_SYMBOLS, _forecast_scope_notes)
+
+    assert BENCHMARK_PORTFOLIOS == {p.id: dict(zip(p.symbols, p.weights)) for p in PRE.portfolios}
+    assert BENCHMARK_SYMBOLS == set(PRE.symbols)
+    sizes = [len(p.symbols) for p in PRE.portfolios]
+    assert (BENCHMARK_MIN_HOLDINGS, BENCHMARK_MAX_HOLDINGS) == (min(sizes), max(sizes))
+    for p in PRE.portfolios:
+        assert _forecast_scope_notes(list(p.symbols), list(p.weights)) == []
 
 
 def test_m1_recursion_by_hand():
