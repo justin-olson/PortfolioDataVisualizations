@@ -15,7 +15,7 @@ from .risk import (
     PortfolioRisk,
     annualize_covariance,
     correlation_from_covariance,
-    portfolio_risk,
+    portfolio_risk_from_returns,
     sample_covariance,
 )
 
@@ -103,7 +103,8 @@ def analyze(
     try:
         last = cal.last_completed_session(as_of)
         cal.sessions_ending(last, 253)  # the whole window must be in calendar range
-    except ValueError:
+    except (ValueError, OverflowError):
+        # Out of calendar range, or too extreme to convert to New York time.
         raise PortfolioInputError(
             [
                 InputIssue(
@@ -131,7 +132,7 @@ def analyze(
         raise DataPolicyError(currency_issues)
 
     S = annualize_covariance(sample_covariance(window.returns))
-    base_risk = portfolio_risk(np.array(baseline.weights), S)
+    base_risk = portfolio_risk_from_returns(np.array(baseline.weights), window.returns)
 
     warnings: list[str] = []
     single = len(symbols) == 1
@@ -176,7 +177,7 @@ def analyze(
         # Same symbol order, same covariance matrix, same window as baseline.
         by_sym = dict(zip(scenario.symbols, scenario.weights))
         w_s = np.array([by_sym[s] for s in symbols])
-        scen_risk = portfolio_risk(w_s, S)
+        scen_risk = portfolio_risk_from_returns(w_s, window.returns)
         block = _portfolio_block(symbols, scen_risk)
         block["volatility_change"] = scen_risk.volatility - base_risk.volatility
         block["risk_contribution_change"] = {

@@ -196,3 +196,35 @@ def test_tiny_positive_volatility_keeps_signed_contributions():
     assert r.risk_contribution[0] == pytest.approx(0.25, rel=1e-6)
     assert r.risk_contribution[1] == pytest.approx(-0.25, rel=1e-6)
     assert math.isclose(r.risk_contribution.sum(), r.volatility, rel_tol=1e-6, abs_tol=1e-15)
+
+
+def test_non_binary_hedge_is_not_rounding_noise():
+    # Review finding: 0.7/1.7 of x hedged by 1/1.7 of -0.7x has zero true
+    # volatility. The quadratic form on a precomputed matrix leaves ~6e-10 of
+    # cancellation noise; the returns-based path and scale-aware cutoff must
+    # not turn that noise into percentage shares.
+    from app.risk import portfolio_risk_from_returns
+
+    x = np.random.default_rng(23).normal(0, 0.01, 252)
+    R = np.column_stack([x, -0.7 * x])
+    w = np.array([0.7 / 1.7, 1 / 1.7])
+    r = portfolio_risk_from_returns(w, R)
+    assert r.volatility < 1e-12
+    assert r.risk_contribution_fraction is None
+    # Matrix route: the noise is now below the scale-aware cutoff too.
+    assert portfolio_risk(w, annualize_covariance(sample_covariance(R))).risk_contribution_fraction is None
+
+
+def test_returns_path_matches_matrix_path():
+    from app.risk import portfolio_risk_from_returns
+
+    R = _random_returns()
+    w = np.array([0.3, 0.25, 0.2, 0.1, 0.1, 0.05])
+    a = portfolio_risk(w, annualize_covariance(sample_covariance(R)))
+    b = portfolio_risk_from_returns(w, R)
+    assert math.isclose(a.volatility, b.volatility, rel_tol=1e-12)
+    np.testing.assert_allclose(a.risk_contribution, b.risk_contribution, rtol=1e-10)
+    np.testing.assert_allclose(a.standalone_volatility, b.standalone_volatility, rtol=0)
+    # Known-answer through the returns path.
+    h = portfolio_risk_from_returns(np.array([0.5, 0.5]), HAND)
+    assert h.volatility == pytest.approx(math.sqrt(0.0336), rel=1e-12)
