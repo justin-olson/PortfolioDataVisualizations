@@ -14,6 +14,7 @@
   --warn-bg: #fff4d6;
   --warn-border: #f2a600;
   --demo-bg: #ede9fb;
+  --link-neg: #1757ac;
   color-scheme: light dark;
 }
 
@@ -34,6 +35,7 @@
     --warn-bg: #3a2f10;
     --warn-border: #d28e05;
     --demo-bg: #2a2546;
+    --link-neg: #519ced;
   }
 }
 
@@ -651,4 +653,231 @@ thead th {
 
 .scale-zero {
   margin-left: 8px;
+}
+
+/* Risk network (risk-group map) */
+.network-wrap {
+  position: relative;
+  margin-top: 4px;
+}
+
+.network {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  touch-action: pan-y; /* the page still scrolls over the chart */
+  overflow: visible;
+}
+
+.network .group-ring {
+  fill: var(--surface-2);
+  fill-opacity: 0.6;
+  stroke: var(--border);
+  stroke-width: 1;
+}
+
+.network .group-ring.active {
+  stroke: var(--text-secondary);
+  stroke-width: 1.5;
+}
+
+.network .group-label {
+  font-size: 12.5px;
+  font-weight: 600;
+  fill: var(--text-primary);
+}
+
+.network .group-head.none .group-label {
+  fill: var(--text-secondary);
+}
+
+.network .bar-label,
+.network .bar-value {
+  font-size: 11px;
+  fill: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.network .bar-value {
+  fill: var(--text-primary);
+}
+
+.network .bar-weight {
+  fill: var(--series-weight);
+}
+
+.network .bar-risk {
+  fill: var(--series-risk);
+}
+
+/* Negative share: same length scale, drawn hollow like an offsetting holding. */
+.network .bar-risk.offsets {
+  fill: var(--surface-1);
+  stroke: var(--series-risk);
+  stroke-width: 1.5;
+  stroke-dasharray: 3 2;
+}
+
+.network .link-line {
+  stroke-linecap: round;
+}
+
+.network .link-line.pos {
+  stroke: var(--text-secondary);
+  stroke-opacity: 0.55;
+}
+
+.network .link-line.neg {
+  stroke: var(--link-neg);
+  stroke-opacity: 0.8;
+  stroke-dasharray: 4 3;
+}
+
+.network .link-line.hot {
+  stroke-opacity: 0.95;
+}
+
+.network .link-value {
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  fill: var(--text-primary);
+  paint-order: stroke;
+  stroke: var(--surface-1);
+  stroke-width: 4px;
+  stroke-linejoin: round;
+  pointer-events: none;
+}
+
+.network .link-value.inside {
+  fill: #191919;
+  stroke: none;
+}
+
+.net-node {
+  cursor: pointer;
+  outline: none;
+  touch-action: none; /* dragging a holding does not scroll */
+}
+
+.net-node .hit {
+  fill: transparent;
+}
+
+.net-node .focus-ring {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 2.5;
+  display: none;
+}
+
+.net-node:focus-visible .focus-ring {
+  display: inline;
+}
+
+.net-node .mark {
+  fill: var(--series-risk);
+  stroke: var(--surface-1);
+  stroke-width: 2;
+}
+
+.net-node.neg .mark {
+  fill: var(--surface-1);
+  stroke: var(--series-risk);
+  stroke-width: 2;
+  stroke-dasharray: 3 2;
+}
+
+.net-node.selected .mark {
+  stroke: var(--text-primary);
+  stroke-width: 2.5;
+}
+
+.net-node.dim .mark {
+  opacity: 0.3;
+}
+
+.net-node.dim .mark {
+  opacity: 0.35;
+}
+
+.net-node.dim .node-label {
+  opacity: 0.85;
+}
+
+.panel-head .link {
+  white-space: nowrap;
+}
+
+.network .node-label {
+  font-size: 11px;
+  fill: var(--text-primary);
+  paint-order: stroke;
+  stroke: var(--surface-1);
+  stroke-width: 3px;
+  stroke-linejoin: round;
+  pointer-events: none;
+}
+
+.network .node-label.inside {
+  fill: #191919;
+  stroke: none;
+  font-weight: 600;
+}
+
+.net-node.dim .node-label.inside {
+  fill: var(--text-primary);
+}
+
+.net-status {
+  display: flex;
+  gap: 12px;
+  align-items: baseline;
+  flex-wrap: wrap;
+  font-size: 0.85rem;
+  min-height: 1.6em;
+  margin-top: 6px;
+}
+
+.net-status .hint {
+  margin: 0;
+}
+
+.net-detail {
+  font-size: 0.85rem;
+  min-height: 1.4em;
+  margin: 6px 0;
+}
+
+.net-detail .hint {
+  margin: 0;
+}
+
+.net-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  font-size: 0.8rem;
+  color: var(--text-secondary);
+  margin-top: 4px;
+}
+
+.net-legend svg.network {
+  display: inline-block;
+  vertical-align: middle;
+}
+
+.group-table td button.link {
+  padding: 0;
+}
+
+.group-table .ticker-item {
+  white-space: nowrap;
+}
+
+.net-method summary {
+  cursor: pointer;
+  font-size: 0.85rem;
+  color: var(--text-secondary);
+  margin-top: 6px;
 }

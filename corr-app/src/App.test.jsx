@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import App, { SCENARIO_DEBOUNCE_MS } from './App.jsx';
 import fixtures from './test/fixtures/demo-responses.json';
-import { formatPp } from './weights.js';
+import { formatPct, formatPp } from './weights.js';
 
 // Deterministic smoke test: the API is mocked with responses recorded from
 // the backend's synthetic fixture (no network, no market data).
@@ -142,9 +142,43 @@ describe('App', () => {
     const next = screen.getByRole('gridcell', { name: new RegExp(`^${first} and ${second}:`) });
     expect(next).toHaveFocus();
     fireEvent.keyDown(next, { key: 'Enter' });
-    expect(screen.getByRole('button', { name: 'Clear selection' })).toBeInTheDocument();
+    expect(screen.getAllByRole('button', { name: 'Clear selection' })).toHaveLength(2);
     fireEvent.keyDown(next, { key: 'Escape' });
     expect(screen.queryByRole('button', { name: 'Clear selection' })).not.toBeInTheDocument();
+  });
+
+  it('risk network groups holdings from the same response and shares the selection', async () => {
+    await loadExampleAndAnalyze();
+    const net = screen.getByRole('region', { name: 'Correlated groups and their risk' });
+    // Demo: broad + both tech funds form one group; bond and small stay apart.
+    const b = fixtures.analyze.baseline.holdings;
+    const members = ['DEMO-BROAD', 'DEMO-TECHA', 'DEMO-TECHB'].map((t) => b.find((h) => h.ticker === t));
+    const share = members.reduce((x, h) => x + h.risk_contribution_fraction, 0);
+    const name = [...members]
+      .sort((x, y) => y.risk_contribution - x.risk_contribution)
+      .map((h) => h.ticker)
+      .join(', ');
+    const row = within(net).getByRole('row', { name: new RegExp(`^${name} `) });
+    expect(within(row).getByText(formatPct(share, 1))).toBeInTheDocument();
+    expect(within(row).getByText('80.0%')).toBeInTheDocument();
+    expect(within(net).getByRole('row', { name: /^Not grouped / })).toHaveTextContent('DEMO-BOND');
+
+    const node = within(net).getByRole('button', { name: /^DEMO-BOND, not grouped:/ });
+    fireEvent.keyDown(node, { key: 'Enter' });
+    expect(node).toHaveAttribute('aria-pressed', 'true');
+    expect(within(net).getByText(/Numbers show each holding/)).toBeInTheDocument();
+    // The heatmap follows the same selection.
+    expect(screen.getAllByRole('button', { name: 'Clear selection' })).toHaveLength(2);
+    const r = fixtures.analyze.correlation[3][0].toFixed(2).replace('-', '\u2212');
+    expect(within(net).getAllByText(r).length).toBeGreaterThan(0);
+    // One tab stop: arrow keys move between holdings.
+    const nodes = net.querySelectorAll('g.net-node');
+    expect([...nodes].filter((el) => el.getAttribute('tabindex') === '0')).toHaveLength(1);
+    fireEvent.keyDown(node, { key: 'Home' });
+    expect(nodes[0]).toHaveFocus();
+    // The line threshold is display-only: groups are unchanged.
+    fireEvent.change(within(net).getByRole('slider'), { target: { value: '0.95' } });
+    expect(within(net).getByRole('row', { name: new RegExp(`^${name} `) })).toBeInTheDocument();
   });
 
   it('what-if sends a weight-only scenario on the same window and keeps the baseline', async () => {
