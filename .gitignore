@@ -7,3 +7,7 @@ backend/.cache/
 
 # Research
 research/.cache/
+
+# Frontend
+node_modules/
+corr-app/dist/
