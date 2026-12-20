@@ -20,8 +20,9 @@ from dataclasses import dataclass
 import numpy as np
 
 TRADING_DAYS_PER_YEAR = 252
-# Portfolio volatility at or below this (annualized, as a fraction) is treated
-# as zero: percentage contributions are then undefined and reported as null.
+# At or below this portfolio volatility (annualized, as a fraction) percentage
+# contributions are reported as null. Signed contributions are still reported
+# whenever volatility is positive.
 VOLATILITY_EPSILON = 1e-12
 # Variances at or below this (annualized) make correlation undefined.
 VARIANCE_EPSILON = 1e-20
@@ -129,7 +130,8 @@ def portfolio_risk(weights: np.ndarray, annual_cov: np.ndarray) -> PortfolioRisk
     vol = float(np.sqrt(variance))
     standalone = np.sqrt(np.clip(np.diag(S), 0.0, None))
 
-    if vol <= VOLATILITY_EPSILON:
+    if vol == 0.0:
         return PortfolioRisk(w, vol, standalone, np.zeros_like(w), None)
     rc = w * marginal / vol
-    return PortfolioRisk(w, vol, standalone, rc, rc / vol)
+    frac = None if vol <= VOLATILITY_EPSILON else rc / vol
+    return PortfolioRisk(w, vol, standalone, rc, frac)

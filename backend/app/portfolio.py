@@ -19,9 +19,27 @@ class InputIssue:
     code: str
     reason: str
     symbol: str | None = None
+    remediation: str | None = None
 
     def as_dict(self) -> dict:
-        return {"symbol": self.symbol, "code": self.code, "reason": self.reason}
+        return {
+            "symbol": self.symbol,
+            "code": self.code,
+            "reason": self.reason,
+            "remediation": self.remediation or REMEDIATION.get(self.code, "Correct the input and try again."),
+        }
+
+
+REMEDIATION = {
+    "holding_count": f"Enter between 1 and {MAX_HOLDINGS} holdings.",
+    "invalid_symbol": "Enter a US ticker symbol such as SPY or BRK-B, or remove this row.",
+    "duplicate_symbol": "Combine the duplicate rows into one holding.",
+    "invalid_weight": "Enter a number for this weight.",
+    "negative_weight": "Enter a weight of 0 or more.",
+    "weight_sum": "Adjust the weights so they add up to 100%, or use normalize.",
+    "scenario_universe": "Use the same tickers in the scenario; set a weight to 0 instead of removing it.",
+    "unsupported_as_of": "Choose a later analysis date (early 2001 or after), or leave it empty.",
+}
 
 
 class PortfolioInputError(ValueError):

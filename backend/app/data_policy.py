@@ -78,15 +78,13 @@ class ReturnWindow:
 REMOVE_OR_REPLACE = "Remove or replace this holding and run the analysis again."
 
 
-def _session_dates(series: pd.Series) -> list[date] | None:
-    """Exchange-local session dates of a series index, or None if intraday."""
+def _exchange_local_index(series: pd.Series) -> pd.DatetimeIndex:
+    """Naive exchange-local timestamps of a series index."""
     idx = pd.DatetimeIndex(pd.to_datetime(series.index))
     if idx.tz is not None:
         # Exchange-local session date, not the UTC date of a tz-aware stamp.
         idx = idx.tz_convert(cal.EXCHANGE_TZ).tz_localize(None)
-    if (idx != idx.normalize()).any():
-        return None
-    return [ts.date() for ts in idx]
+    return idx
 
 
 def build_return_window(
@@ -110,18 +108,24 @@ def build_return_window(
             )
             continue
         raw = prices[sym]
-        dates = _session_dates(raw)
-        if dates is None:
+        local = _exchange_local_index(raw)
+        # Ignore anything after the last completed session (incomplete or
+        # future rows, including an intraday bar for the current session) and
+        # anything before the anchor (outside the window). Filter by
+        # exchange-local date first, then check what remains.
+        in_window = np.array([anchor <= ts.date() <= last for ts in local], dtype=bool)
+        local = local[in_window]
+        if (local != local.normalize()).any():
             issues.append(
                 DataIssue(sym, "inconsistent_timestamps",
                           f"{sym} prices carry intraday timestamps, not session dates.",
                           REMOVE_OR_REPLACE)
             )
             continue
-        s = pd.Series(np.asarray(raw.to_numpy(), dtype=float), index=pd.Index(dates, dtype=object))
-        # Ignore anything after the last completed session (incomplete or
-        # future rows) and anything before the anchor (outside the window).
-        s = s[np.array([anchor <= d <= last for d in s.index], dtype=bool)]
+        s = pd.Series(
+            np.asarray(raw.to_numpy(), dtype=float)[in_window],
+            index=pd.Index([ts.date() for ts in local], dtype=object),
+        )
         if s.index.has_duplicates:
             dups = sorted({d.isoformat() for d in s.index[s.index.duplicated()]})
             issues.append(
@@ -191,34 +195,36 @@ def build_return_window(
                               "analysis again.")
                 )
             continue
+        if not valid[-2]:
+            # Latest close present but the session before it missing.
+            issues.append(
+                DataIssue(sym, "missing_latest_return",
+                          f"{sym} has no valid return for the last completed session {last}.",
+                          "Try again later, or remove this holding and run the analysis again.")
+            )
+            continue
         columns[sym] = aligned
 
-    if issues:
+    # Joint coverage over the usable series. Removing the failing holdings
+    # cannot raise coverage, so this is reported together with other issues.
+    usable = [s for s in symbols if s in columns]
+    if not usable:
         raise DataPolicyError(issues)
-
-    price_matrix = np.column_stack([columns[s] for s in symbols])
+    price_matrix = np.column_stack([columns[s] for s in usable])
     rets = simple_returns(price_matrix)  # (252, N), NaN wherever either close missing
     return_dates = grid[1:]
     row_ok = np.all(np.isfinite(rets), axis=1)
-    missing_by_symbol = {s: int((~np.isfinite(rets[:, k])).sum()) for k, s in enumerate(symbols)}
+    missing_by_symbol = {s: int((~np.isfinite(rets[:, k])).sum()) for k, s in enumerate(usable)}
     n_ok = int(row_ok.sum())
 
-    if not row_ok[-1]:
-        issues.extend(
-            DataIssue(s, "missing_latest_return",
-                      f"{s} has no valid return for the last completed session {last}.",
-                      "Try again later, or remove this holding and run the analysis again.")
-            for k, s in enumerate(symbols)
-            if not np.isfinite(rets[-1, k])
-        )
     if n_ok < MIN_COMMON_RETURNS:
         issues.extend(
             DataIssue(s, "insufficient_common_coverage",
                       f"Only {n_ok} of {WINDOW_RETURNS} return dates are complete across "
-                      f"all holdings (minimum {MIN_COMMON_RETURNS}); {s} is missing "
+                      f"holdings with usable data (minimum {MIN_COMMON_RETURNS}); {s} is missing "
                       f"{missing_by_symbol[s]} returns.",
                       REMOVE_OR_REPLACE)
-            for s in symbols
+            for s in usable
             if missing_by_symbol[s] > 0
         )
     if issues:
