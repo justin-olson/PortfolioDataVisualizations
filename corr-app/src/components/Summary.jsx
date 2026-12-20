@@ -1,5 +1,39 @@
 import { formatPct } from '../weights.js';
 
+// The validated forward estimate (milestone 3), kept visually and verbally
+// separate from the historical figure: its own label, units and status.
+function Forecast({ model, block, scopeNotes = [] }) {
+  const fc = block.forecast;
+  return (
+    <div className="forecast" role="group" aria-labelledby="forecast-label">
+      <div className="hero-label" id="forecast-label">
+        {model.label} <span className={`status-tag ${model.status}`}>{model.status}</span>
+      </div>
+      {fc ? (
+        <>
+          <div className="forecast-value">{formatPct(fc.horizon_volatility)}</div>
+          <div className="forecast-sub">
+            {model.annualized_label}: {formatPct(fc.annualized_volatility)}
+          </div>
+          <div className="hero-note">{model.note}</div>
+        </>
+      ) : (
+        <p className="hint">{block.forecast_unavailable_reason}</p>
+      )}
+      {scopeNotes.length > 0 && (
+        <div className="scope-notes">
+          <span>Outside what the benchmark tested:</span>
+          <ul>
+            {scopeNotes.map((n) => (
+              <li key={n}>{n}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function Summary({ result, stale }) {
   const { model, data, baseline, warnings } = result;
   const top = baseline.holdings.find((h) => h.ticker === baseline.largest_positive_contributor);
@@ -19,10 +53,15 @@ export default function Summary({ result, stale }) {
         Portfolio summary
       </h2>
       <div className="hero">
-        <div>
-          <div className="hero-label">{model.label}</div>
-          <div className="hero-value">{formatPct(baseline.volatility)}</div>
-          <div className="hero-note">{model.note}</div>
+        <div className="hero-figures">
+          <div>
+            <div className="hero-label">{model.label}</div>
+            <div className="hero-value">{formatPct(baseline.volatility)}</div>
+            <div className="hero-note">{model.note}</div>
+          </div>
+          {result.forecast_model && (
+            <Forecast model={result.forecast_model} block={baseline} scopeNotes={result.forecast_scope_notes} />
+          )}
         </div>
         <dl className="facts">
           <div>

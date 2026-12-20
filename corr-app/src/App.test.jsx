@@ -73,6 +73,40 @@ describe('App', () => {
     expect(screen.getAllByText('1.00').length).toBe(fixtures.analyze.symbols.length);
   });
 
+  it('shows the validated forecast separately from the historical figure', async () => {
+    await loadExampleAndAnalyze();
+    const fm = fixtures.analyze.forecast_model;
+    const fc = fixtures.analyze.baseline.forecast;
+    const box = screen.getByRole('group', { name: `${fm.label} ${fm.status}` });
+    expect(within(box).getByText(formatPct(fc.horizon_volatility))).toBeInTheDocument();
+    expect(within(box).getByText(`${fm.annualized_label}: ${formatPct(fc.annualized_volatility)}`)).toBeInTheDocument();
+    expect(within(box).getByText('validated')).toBeInTheDocument();
+    expect(within(box).getByText(fm.note)).toBeInTheDocument();
+    // The demo holdings are not in the benchmark panel, and the page says so.
+    expect(within(box).getByText(fixtures.analyze.forecast_scope_notes[0])).toBeInTheDocument();
+    // The historical headline keeps its own label and note.
+    expect(within(box).queryByText(fixtures.analyze.model.label)).not.toBeInTheDocument();
+    expect(screen.getByText('Historical estimate, not a forecast.')).toBeInTheDocument();
+    expect(screen.getByText(fm.evidence.document)).toBeInTheDocument();
+  });
+
+  it('explains a missing forecast instead of showing a number', async () => {
+    const none = structuredClone(fixtures.analyze);
+    none.baseline.forecast = null;
+    none.baseline.forecast_unavailable_reason = 'No forecast for these weights.';
+    none.forecast_scope_notes = [];
+    vi.stubGlobal('fetch', vi.fn((url) => {
+      if (url === '/api/health') return jsonResponse(200, { ...fixtures.health, default_source: 'demo' });
+      if (url === '/api/portfolio/analyze') return jsonResponse(200, none);
+      return jsonResponse(200, { valid: true, name: 'Synthetic', issues: [] });
+    }));
+    await loadExampleAndAnalyze();
+    const box = screen.getByRole('group', { name: `${none.forecast_model.label} validated` });
+    expect(within(box).getByText('No forecast for these weights.')).toBeInTheDocument();
+    expect(within(box).queryByText(/%$/)).not.toBeInTheDocument();
+    expect(within(box).queryByText(/Outside what the benchmark tested/)).not.toBeInTheDocument();
+  });
+
   it('blocks analysis until weights total 100%', async () => {
     render(<App />);
     fireEvent.change(screen.getByLabelText('Ticker 1'), { target: { value: 'spy' } });
@@ -198,6 +232,12 @@ describe('App', () => {
     expect(req.scenario.holdings.find((h) => h.ticker === 'DEMO-TECHA').weight).toBeCloseTo(0.05, 12);
     const delta = formatPp(fixtures.scenario.scenario.volatility_change);
     expect((await screen.findAllByText(delta)).length).toBeGreaterThan(0);
+    // The forecast comparison uses the same response's EWMA estimate.
+    const fc = within(screen.getByRole('row', { name: new RegExp(fixtures.scenario.forecast_model.label) }));
+    const change = fixtures.scenario.scenario.forecast_change;
+    expect(fc.getByText(formatPp(change.horizon_volatility))).toBeInTheDocument();
+    expect(fc.getByText(formatPp(change.annualized_volatility))).toBeInTheDocument();
+    expect(fc.getByText(formatPct(fixtures.scenario.scenario.forecast.horizon_volatility))).toBeInTheDocument();
   });
 });
 

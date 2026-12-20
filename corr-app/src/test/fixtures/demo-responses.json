@@ -16,6 +16,33 @@
     "A negative risk contribution is specific to this covariance estimate and is not guaranteed protection in a market crisis."
    ]
   },
+  "forecast_model": {
+   "id": "ewma-0.94-21d",
+   "version": "1.0.0",
+   "status": "validated",
+   "estimator": "EWMA covariance (lambda 0.94) of the same daily returns: seeded with the sample covariance of the first 20 returns, then updated with each later return without subtracting a mean",
+   "label": "Estimated volatility, next 21 trading days",
+   "annualized_label": "Annualized equivalent",
+   "note": "Forecast of how much the portfolio may fluctuate, not of returns or losses.",
+   "horizon_sessions": 21,
+   "lambda": 0.94,
+   "init_returns": 20,
+   "annualization_factor": 252,
+   "volatility_units": "standard deviation as a fraction (0.03 = 3%); horizon value is not annualized",
+   "evidence": {
+    "document": "docs/research/m3-results.md",
+    "summary": "Passed all five pre-registered criteria on an untouched 2023-2025 holdout (35 monthly origins): mean QLIKE improvement of 0.169 over the historical estimate, forecast/realized variance ratio 1.04."
+   },
+   "limitations": [
+    "Validated only as a portfolio volatility forecast over the next 21 trading days. It says nothing about returns or loss size, and the risk table, heatmap and network still use the historical estimate.",
+    "Tested on 8 portfolios of 2 to 6 long-lived, liquid US stocks and ETFs. Not tested on small caps, single volatile names, recent listings or larger portfolios.",
+    "One 3-year holdout. Most of the gain came from reacting quickly to volatility shifts, and the statistical margin was thin.",
+    "Volatility can change abruptly; a forecast is not a guarantee."
+   ]
+  },
+  "forecast_scope_notes": [
+   "5 of 5 holdings were not among the benchmark's 18 securities."
+  ],
   "data": {
    "provider": "fixture-synthetic-v1",
    "demo": true,
@@ -169,7 +196,14 @@
     "DEMO-TECHA",
     "DEMO-SMALL",
     "DEMO-BOND"
-   ]
+   ],
+   "forecast": {
+    "daily_variance": 0.00020961079631229138,
+    "horizon_sessions": 21,
+    "horizon_volatility": 0.06634626381762668,
+    "annualized_volatility": 0.22983019964899615
+   },
+   "forecast_unavailable_reason": null
   },
   "scenario": null,
   "warnings": [
@@ -193,6 +227,33 @@
     "A negative risk contribution is specific to this covariance estimate and is not guaranteed protection in a market crisis."
    ]
   },
+  "forecast_model": {
+   "id": "ewma-0.94-21d",
+   "version": "1.0.0",
+   "status": "validated",
+   "estimator": "EWMA covariance (lambda 0.94) of the same daily returns: seeded with the sample covariance of the first 20 returns, then updated with each later return without subtracting a mean",
+   "label": "Estimated volatility, next 21 trading days",
+   "annualized_label": "Annualized equivalent",
+   "note": "Forecast of how much the portfolio may fluctuate, not of returns or losses.",
+   "horizon_sessions": 21,
+   "lambda": 0.94,
+   "init_returns": 20,
+   "annualization_factor": 252,
+   "volatility_units": "standard deviation as a fraction (0.03 = 3%); horizon value is not annualized",
+   "evidence": {
+    "document": "docs/research/m3-results.md",
+    "summary": "Passed all five pre-registered criteria on an untouched 2023-2025 holdout (35 monthly origins): mean QLIKE improvement of 0.169 over the historical estimate, forecast/realized variance ratio 1.04."
+   },
+   "limitations": [
+    "Validated only as a portfolio volatility forecast over the next 21 trading days. It says nothing about returns or loss size, and the risk table, heatmap and network still use the historical estimate.",
+    "Tested on 8 portfolios of 2 to 6 long-lived, liquid US stocks and ETFs. Not tested on small caps, single volatile names, recent listings or larger portfolios.",
+    "One 3-year holdout. Most of the gain came from reacting quickly to volatility shifts, and the statistical margin was thin.",
+    "Volatility can change abruptly; a forecast is not a guarantee."
+   ]
+  },
+  "forecast_scope_notes": [
+   "5 of 5 holdings were not among the benchmark's 18 securities."
+  ],
   "data": {
    "provider": "fixture-synthetic-v1",
    "demo": true,
@@ -346,7 +407,14 @@
     "DEMO-TECHA",
     "DEMO-SMALL",
     "DEMO-BOND"
-   ]
+   ],
+   "forecast": {
+    "daily_variance": 0.00020961079631229138,
+    "horizon_sessions": 21,
+    "horizon_volatility": 0.06634626381762668,
+    "annualized_volatility": 0.22983019964899615
+   },
+   "forecast_unavailable_reason": null
   },
   "scenario": {
    "volatility": 0.15207855352667418,
@@ -403,6 +471,17 @@
     "DEMO-TECHB": -0.0015816220630085753,
     "DEMO-BOND": -0.0008884060886421006,
     "DEMO-SMALL": 0.001280454047988263
+   },
+   "forecast": {
+    "daily_variance": 0.00012905883492790048,
+    "horizon_sessions": 21,
+    "horizon_volatility": 0.052059922526699075,
+    "annualized_volatility": 0.18034086170868466
+   },
+   "forecast_unavailable_reason": null,
+   "forecast_change": {
+    "horizon_volatility": -0.014286341290927602,
+    "annualized_volatility": -0.04948933794031149
    }
   },
   "warnings": [

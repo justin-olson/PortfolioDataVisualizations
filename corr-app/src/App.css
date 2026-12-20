@@ -325,11 +325,101 @@ thead th {
   font-weight: 600;
 }
 
+.hero-figures {
+  display: grid;
+  gap: 14px;
+  align-content: start;
+}
+
+/* Forward estimate: secondary to the historical headline, never merged with it. */
+.forecast {
+  border-top: 1px solid var(--border);
+  padding-top: 10px;
+}
+
+.forecast .status-tag {
+  margin-left: 4px;
+}
+
+.forecast-value {
+  font-size: 1.9rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.15;
+}
+
+.forecast-sub {
+  font-size: 0.9rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.scope-notes {
+  margin-top: 6px;
+  font-size: 0.8rem;
+  color: var(--text-secondary);
+}
+
+.scope-notes ul {
+  margin: 2px 0 0;
+  padding-left: 18px;
+}
+
+.compare-sub {
+  display: block;
+  font-size: 0.78rem;
+  font-weight: 400;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.compare-table {
+  border-collapse: collapse;
+}
+
+.compare-table th,
+.compare-table td {
+  padding: 4px 24px 4px 0;
+  text-align: left;
+  vertical-align: top;
+}
+
+.compare-table thead th {
+  font-size: 0.85rem;
+  font-weight: 400;
+  color: var(--text-secondary);
+}
+
+.compare-table tbody th {
+  font-size: 0.85rem;
+  font-weight: 600;
+  max-width: 220px;
+}
+
+.compare-table .compare-value {
+  white-space: nowrap;
+}
+
+@media (max-width: 700px) {
+  .compare-table th,
+  .compare-table td {
+    padding-right: 10px;
+  }
+
+  .compare-table .compare-value {
+    font-size: 1.15rem;
+  }
+
+  .compare-table tbody th {
+    font-size: 0.8rem;
+  }
+}
+
 .facts {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 8px 16px;
   margin: 0;
+  align-content: start;
 }
 
 .facts dt {

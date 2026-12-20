@@ -1,5 +1,5 @@
 export default function Methodology({ result }) {
-  const { model, data } = result;
+  const { model, data, forecast_model: fm } = result;
   return (
     <section className="panel methodology" aria-labelledby="method-h">
       <details>
@@ -33,6 +33,31 @@ export default function Methodology({ result }) {
               ))}
             </ul>
           </dd>
+          {fm && (
+            <>
+              <dt>
+                Forecast: {fm.label.toLowerCase()}{' '}
+                <span className={`status-tag ${fm.status}`}>{fm.status}</span>
+              </dt>
+              <dd>
+                {fm.estimator}. The daily covariance is held for {fm.horizon_sessions} trading days: the{' '}
+                {fm.horizon_sessions}-day figure is √({fm.horizon_sessions} · w′Cw), and the annualized
+                equivalent is √({fm.annualization_factor} · w′Cw). Model {fm.id} v{fm.version}.
+              </dd>
+              <dt>Forecast evidence</dt>
+              <dd>
+                {fm.evidence.summary} Methods and results: <code>{fm.evidence.document}</code>.
+              </dd>
+              <dt>Forecast limitations</dt>
+              <dd>
+                <ul>
+                  {fm.limitations.map((l) => (
+                    <li key={l}>{l}</li>
+                  ))}
+                </ul>
+              </dd>
+            </>
+          )}
         </dl>
         <p className="hint">This tool does not give buy, sell or allocation advice.</p>
       </details>

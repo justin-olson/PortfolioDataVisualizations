@@ -7,7 +7,18 @@ const CHANGE_HIGHLIGHT = 0.0025;
 
 // Weight-only comparison: same tickers, same covariance, same window. The
 // baseline is never modified; the scenario is a separate copy of the weights.
-export default function WhatIf({ baseline: shownBaseline, symbols, weights, onChange, onReset, result, pending, error, disabled }) {
+export default function WhatIf({
+  baseline: shownBaseline,
+  forecastModel,
+  symbols,
+  weights,
+  onChange,
+  onReset,
+  result,
+  pending,
+  error,
+  disabled,
+}) {
   const [lastEdited, setLastEdited] = useState(null);
   const [target, setTarget] = useState('');
   const values = symbols.map((s) => parsePct(weights[s]));
@@ -22,6 +33,15 @@ export default function WhatIf({ baseline: shownBaseline, symbols, weights, onCh
   const scenBy = scen ? Object.fromEntries(scen.holdings.map((h) => [h.ticker, h])) : {};
   const delta = scen?.volatility_change;
   const show = Boolean(scen) && valid;
+  // Forecast row: current always; scenario and change only with a valid scenario.
+  const fc =
+    forecastModel && baseline.forecast
+      ? {
+          base: baseline.forecast,
+          scen: show ? scen.forecast : null,
+          change: show ? scen.forecast_change : null,
+        }
+      : null;
 
   // Default target for the remainder: the largest other holding.
   const others = symbols.filter((s) => s !== lastEdited);
@@ -58,23 +78,52 @@ export default function WhatIf({ baseline: shownBaseline, symbols, weights, onCh
         </button>
       </div>
       <p className="hint">
-        Edit the scenario weights. Both portfolios use the same securities, price window and covariance estimate,
+        Edit the scenario weights. Both portfolios use the same securities, price window and covariance estimates,
         so the difference comes only from the weights. Set a weight to 0 to drop a holding from the scenario.
       </p>
 
       <div className="compare" aria-live="polite">
-        <div>
-          <div className="hero-label">Current</div>
-          <div className="compare-value">{formatPct(baseline.volatility)}</div>
-        </div>
-        <div>
-          <div className="hero-label">Scenario</div>
-          <div className="compare-value">{show ? formatPct(scen.volatility) : '–'}</div>
-        </div>
-        <div>
-          <div className="hero-label">Change in volatility</div>
-          <div className="compare-value">{show ? formatPp(delta) : '–'}</div>
-        </div>
+        <table className="compare-table">
+          <thead>
+            <tr>
+              <td />
+              <th scope="col">Current</th>
+              <th scope="col">Scenario</th>
+              <th scope="col">Change</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <th scope="row">
+                Historical volatility
+                <span className="compare-sub">annualized, past 252 sessions</span>
+              </th>
+              <td className="compare-value">{formatPct(baseline.volatility)}</td>
+              <td className="compare-value">{show ? formatPct(scen.volatility) : '–'}</td>
+              <td className="compare-value">{show ? formatPp(delta) : '–'}</td>
+            </tr>
+            {fc && (
+              <tr>
+                <th scope="row">
+                  {forecastModel.label}
+                  <span className="compare-sub">with annualized equivalent</span>
+                </th>
+                <td className="compare-value">
+                  {formatPct(fc.base.horizon_volatility)}
+                  <span className="compare-sub">{formatPct(fc.base.annualized_volatility)}</span>
+                </td>
+                <td className="compare-value">
+                  {fc.scen ? formatPct(fc.scen.horizon_volatility) : '–'}
+                  <span className="compare-sub">{fc.scen ? formatPct(fc.scen.annualized_volatility) : '\u00a0'}</span>
+                </td>
+                <td className="compare-value">
+                  {fc.change ? formatPp(fc.change.horizon_volatility) : '–'}
+                  <span className="compare-sub">{fc.change ? formatPp(fc.change.annualized_volatility) : '\u00a0'}</span>
+                </td>
+              </tr>
+            )}
+          </tbody>
+        </table>
         {pending && valid && <span className="hint">Updating…</span>}
       </div>
       {!valid && (
@@ -186,8 +235,9 @@ export default function WhatIf({ baseline: shownBaseline, symbols, weights, onCh
         </table>
       </div>
       <p className="hint">
-        Bold rows changed their contribution by at least 0.25 pp. Lower historical volatility is not a forecast of
-        lower losses, and a holding that offsets risk here may not protect in a crisis.
+        Bold rows changed their contribution by at least 0.25 pp. Contributions use the historical estimate. Lower
+        volatility, historical or forecast, does not mean lower losses, and a holding that offsets risk here may not
+        protect in a crisis.
       </p>
     </section>
   );
