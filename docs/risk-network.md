@@ -14,9 +14,10 @@ Built ahead of the milestone 2a investor tests at Justin's request (2026-12-20),
 | Sign | filled = adds risk (RC_i > 0); hollow dashed outline = offsets risk (RC_i < 0). |
 | Group | average-linkage (UPGMA) agglomerative clustering on correlation distance d = sqrt(2(1 − ρ)) of the response's correlation matrix. Ties break by lowest member index; a pair with unavailable correlation never joins. |
 | Cut rule | groups join while their average distance is at most **1.0** (the distance of ρ = 0.5). Fixed constant `CUT_DISTANCE` in `corr-app/src/network.js`; not tuned per portfolio. |
-| Group aggregate | share of risk = sum of member RC_i / σ_p; capital = sum of member weights. Cross-group interaction stays embedded in each member's RC_i. |
-| Links | every pair with \|ρ\| ≥ the slider value (default 0.50); solid gray = positive, dashed blue = negative, width grows with \|ρ\|. The slider is display-only: groups, sizes and totals do not change. |
-| Position | arranged for readability (groups in rows by share of risk, a short deterministic force run inside each). Distance is not a measure of correlation. |
+| Group aggregate | share of risk = sum of member RC_i / σ_p; capital = sum of member weights, drawn as paired bars (capital blue, risk orange, one scale for all groups) above each group. Cross-group interaction stays embedded in each member's RC_i. |
+| Group name | its largest contributors, e.g. "NVDA, TSLA +3": descriptive, not a claimed factor. Holdings that join no group are shown in a spaced row as "Not grouped". |
+| Lines | with nothing selected: the mean correlation between two groups (or a group and an ungrouped holding), when \|mean ρ\| ≥ the slider value (default 0.30), on wide screens only. With a holding selected: its own pairs at or above the slider value, and every other holding shows its ρ with the selection. Solid gray = positive, dashed blue = negative, width grows with \|ρ\|. The slider is display-only: groups, sizes and totals do not change. |
+| Position | arranged for readability (groups in rows by share of risk, a short deterministic force run inside each). Distance is not a measure of correlation. Dragging is confined to the holding's own group area. |
 
 Exact pair values stay in the heatmap. A one-holding portfolio has no pairs, so no groups are shown.
 

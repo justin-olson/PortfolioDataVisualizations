@@ -76,7 +76,7 @@ export function buildRiskNetwork({ symbols, correlation, block, threshold = CUT_
   });
 
   if (!correlation || symbols.length < 2) {
-    return { nodes, links: [], groups: [], ungrouped: nodes.map((n) => n.id) };
+    return { nodes, links: [], unitLinks: [], groups: [], ungrouped: nodes.map((n) => n.id) };
   }
 
   const { groups: raw } = averageLinkage(correlation);
@@ -112,7 +112,8 @@ export function buildRiskNetwork({ symbols, correlation, block, threshold = CUT_
 
   multi.forEach((g, k) => {
     g.id = `G${k + 1}`;
-    g.label = `Group ${k + 1}`;
+    // Named by its largest contributors: descriptive, not a claimed factor.
+    g.label = g.members.length <= 3 ? g.members.join(', ') : `${g.members.slice(0, 2).join(', ')} +${g.members.length - 2}`;
     g.members.forEach((m) => {
       nodes[symbols.indexOf(m)].group = g.id;
     });
@@ -127,10 +128,36 @@ export function buildRiskNetwork({ symbols, correlation, block, threshold = CUT_
     }
   }
 
-  const ungrouped = nodes
+  const ungroupedFirst = nodes
     .filter((n) => n.group === null)
     .sort((x, y) => y.contribution - x.contribution || x.index - y.index)
     .map((n) => n.id);
+  const ungrouped = ungroupedFirst;
 
-  return { nodes, links, groups: multi, ungrouped };
+  // Summary lines between units (a group, or a holding not in a group): the
+  // mean correlation over all cross pairs. Drawn when nothing is selected.
+  const units = [
+    ...multi.map((g) => ({ id: g.id, idx: g.members.map((m) => symbols.indexOf(m)) })),
+    ...ungrouped.map((m) => ({ id: m, idx: [symbols.indexOf(m)] })),
+  ];
+  const unitLinks = [];
+  for (let a = 0; a < units.length; a += 1) {
+    for (let b = a + 1; b < units.length; b += 1) {
+      let s = 0;
+      let k = 0;
+      for (const i of units[a].idx) {
+        for (const j of units[b].idx) {
+          const r = correlation[i][j];
+          if (r === null || r === undefined) continue;
+          s += r;
+          k += 1;
+        }
+      }
+      if (k === 0) continue;
+      const r = s / k;
+      unitLinks.push({ source: units[a].id, target: units[b].id, r, shown: Math.abs(r) >= threshold });
+    }
+  }
+
+  return { nodes, links, unitLinks, groups: multi, ungrouped };
 }

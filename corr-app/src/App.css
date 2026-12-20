@@ -658,19 +658,20 @@ thead th {
 /* Risk network (risk-group map) */
 .network-wrap {
   position: relative;
-  margin-top: 8px;
+  margin-top: 4px;
 }
 
 .network {
   display: block;
   max-width: 100%;
   height: auto;
-  touch-action: none;
+  touch-action: pan-y; /* the page still scrolls over the chart */
   overflow: visible;
 }
 
 .network .group-ring {
   fill: var(--surface-2);
+  fill-opacity: 0.6;
   stroke: var(--border);
   stroke-width: 1;
 }
@@ -681,14 +682,32 @@ thead th {
 }
 
 .network .group-label {
-  font-size: 12px;
+  font-size: 12.5px;
   font-weight: 600;
   fill: var(--text-primary);
-  paint-order: stroke;
-  stroke: var(--surface-1);
-  stroke-width: 4px;
-  stroke-linejoin: round;
-  pointer-events: none;
+}
+
+.network .group-head.none .group-label {
+  fill: var(--text-secondary);
+}
+
+.network .bar-label,
+.network .bar-value {
+  font-size: 11px;
+  fill: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.network .bar-value {
+  fill: var(--text-primary);
+}
+
+.network .bar-weight {
+  fill: var(--series-weight);
+}
+
+.network .bar-risk {
+  fill: var(--series-risk);
 }
 
 .network .link-line {
@@ -707,11 +726,7 @@ thead th {
 }
 
 .network .link-line.hot {
-  stroke-opacity: 1;
-}
-
-.network .link-line.dim {
-  stroke-opacity: 0.12;
+  stroke-opacity: 0.95;
 }
 
 .network .link-value {
@@ -726,13 +741,30 @@ thead th {
   pointer-events: none;
 }
 
+.network .link-value.inside {
+  fill: #191919;
+  stroke: none;
+}
+
 .net-node {
   cursor: pointer;
   outline: none;
+  touch-action: none; /* dragging a holding does not scroll */
 }
 
 .net-node .hit {
   fill: transparent;
+}
+
+.net-node .focus-ring {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 2.5;
+  display: none;
+}
+
+.net-node:focus-visible .focus-ring {
+  display: inline;
 }
 
 .net-node .mark {
@@ -753,14 +785,20 @@ thead th {
   stroke-width: 2.5;
 }
 
-.net-node:focus-visible .mark {
-  stroke: var(--accent);
-  stroke-width: 3;
+.net-node.dim .mark {
+  opacity: 0.3;
 }
 
-.net-node.dim .mark,
+.net-node.dim .mark {
+  opacity: 0.35;
+}
+
 .net-node.dim .node-label {
-  opacity: 0.3;
+  opacity: 0.85;
+}
+
+.panel-head .link {
+  white-space: nowrap;
 }
 
 .network .node-label {
@@ -779,9 +817,41 @@ thead th {
   font-weight: 600;
 }
 
-.net-legend {
+.net-node.dim .node-label.inside {
+  fill: var(--text-primary);
+}
+
+.net-status {
+  display: flex;
+  gap: 12px;
+  align-items: baseline;
   flex-wrap: wrap;
-  margin-top: 8px;
+  font-size: 0.85rem;
+  min-height: 1.6em;
+  margin-top: 6px;
+}
+
+.net-status .hint {
+  margin: 0;
+}
+
+.net-detail {
+  font-size: 0.85rem;
+  min-height: 1.4em;
+  margin: 6px 0;
+}
+
+.net-detail .hint {
+  margin: 0;
+}
+
+.net-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  font-size: 0.8rem;
+  color: var(--text-secondary);
+  margin-top: 4px;
 }
 
 .net-legend svg.network {
@@ -793,12 +863,13 @@ thead th {
   padding: 0;
 }
 
-.network .group-label.none {
-  fill: var(--text-secondary);
-  font-weight: 400;
+.group-table .ticker-item {
+  white-space: nowrap;
 }
 
-.network .link-value.inside {
-  fill: #191919;
-  stroke: none;
+.net-method summary {
+  cursor: pointer;
+  font-size: 0.85rem;
+  color: var(--text-secondary);
+  margin-top: 6px;
 }
