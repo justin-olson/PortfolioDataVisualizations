@@ -1,0 +1,4 @@
+# Research benchmark (milestone 3). Also needs backend/requirements.txt.
+-r ../backend/requirements-dev.txt
+scikit-learn==1.10.0
+yfinance==1.9.0
