@@ -6,7 +6,6 @@ import * as fx from './functions';
 import * as ui from './user_interactions';
 
 
-console.log("test")
 
 const CorrelationExplorer = () => {
   const [correlation, setCorrelation] = useState(0.0);

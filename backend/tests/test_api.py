@@ -6,8 +6,9 @@ from fastapi.testclient import TestClient
 
 from app.main import create_app
 from app.portfolio import PortfolioInputError, validate_portfolio
+from app.providers import FixtureProvider
 
-client = TestClient(create_app())
+client = TestClient(create_app(FixtureProvider()))
 
 BASE = [
     {"ticker": "DEMO-BROAD", "weight": 0.40},

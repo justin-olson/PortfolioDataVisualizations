@@ -1,0 +1,451 @@
+{
+ "analyze": {
+  "model": {
+   "id": "historical-sample-252",
+   "version": "1.0.0",
+   "status": "historical",
+   "estimator": "Sample covariance (denominator n-1) of daily adjusted-close simple returns on complete-case aligned sessions",
+   "label": "Historical annualized volatility (trailing 252 US trading sessions)",
+   "note": "Historical estimate, not a forecast.",
+   "annualization_factor": 252,
+   "volatility_units": "annualized standard deviation, as a fraction (0.15 = 15%)",
+   "horizon": null,
+   "limitations": [
+    "Describes the past 252 sessions for a constant-weight hypothetical portfolio; it is not account performance and does not predict future losses.",
+    "Volatility is not the probability or size of a loss, and excludes liquidity, jump and tail-dependence risk.",
+    "A negative risk contribution is specific to this covariance estimate and is not guaranteed protection in a market crisis."
+   ]
+  },
+  "data": {
+   "provider": "fixture-synthetic-v1",
+   "demo": true,
+   "label": "Demo data: synthetic fixture prices, not market data.",
+   "adjustment": "synthetic (no corporate actions)",
+   "retrieved_at": null,
+   "cache_hits": 0,
+   "calendar": "us-equity-sessions-2026.1",
+   "as_of": "2026-12-18T18:00:00-05:00",
+   "last_completed_session": "2026-12-18",
+   "anchor_session": "2025-12-17",
+   "first_return_date": "2025-12-18",
+   "last_return_date": "2026-12-18",
+   "observations": 252,
+   "scheduled_returns": 252,
+   "dropped_dates": [],
+   "missing_returns_by_symbol": {
+    "DEMO-BROAD": 0,
+    "DEMO-TECHA": 0,
+    "DEMO-TECHB": 0,
+    "DEMO-BOND": 0,
+    "DEMO-SMALL": 0
+   }
+  },
+  "symbols": [
+   "DEMO-BROAD",
+   "DEMO-TECHA",
+   "DEMO-TECHB",
+   "DEMO-BOND",
+   "DEMO-SMALL"
+  ],
+  "covariance_annualized": [
+   [
+    0.028190493037929937,
+    0.03903483886754796,
+    0.042842002683189044,
+    -0.00262412177867783,
+    0.05000397525110173
+   ],
+   [
+    0.03903483886754796,
+    0.09226033784851674,
+    0.09506021921229393,
+    -0.003979856495345727,
+    0.06409059341880169
+   ],
+   [
+    0.042842002683189044,
+    0.09506021921229393,
+    0.11460658671450079,
+    -0.004754839712169115,
+    0.06967077611202205
+   ],
+   [
+    -0.00262412177867783,
+    -0.003979856495345727,
+    -0.004754839712169115,
+    0.0035734093167359986,
+    -0.006588444750011861
+   ],
+   [
+    0.05000397525110173,
+    0.06409059341880169,
+    0.06967077611202205,
+    -0.006588444750011861,
+    0.3867838268225145
+   ]
+  ],
+  "correlation": [
+   [
+    1.0,
+    0.7654089477637884,
+    0.7537262473337196,
+    -0.2614515778908089,
+    0.47887155732555575
+   ],
+   [
+    0.7654089477637884,
+    1.0,
+    0.9244565460062337,
+    -0.2191888760375266,
+    0.33927559395087054
+   ],
+   [
+    0.7537262473337196,
+    0.9244565460062337,
+    1.0,
+    -0.2349577147094204,
+    0.33091138273690357
+   ],
+   [
+    -0.2614515778908089,
+    -0.2191888760375266,
+    -0.2349577147094204,
+    1.0,
+    -0.17721781296961725
+   ],
+   [
+    0.47887155732555575,
+    0.33927559395087054,
+    0.33091138273690357,
+    -0.17721781296961725,
+    1.0
+   ]
+  ],
+  "correlation_unavailable_reason": null,
+  "baseline": {
+   "volatility": 0.19564051899821752,
+   "largest_positive_contributor": "DEMO-TECHB",
+   "contribution_fraction_unavailable_reason": null,
+   "holdings": [
+    {
+     "ticker": "DEMO-BROAD",
+     "weight": 0.4,
+     "standalone_volatility": 0.16790024728370692,
+     "risk_contribution": 0.060842500671026985,
+     "risk_contribution_fraction": 0.3109913068242337
+    },
+    {
+     "ticker": "DEMO-TECHA",
+     "weight": 0.2,
+     "standalone_volatility": 0.3037438688245686,
+     "risk_contribution": 0.0569264469762799,
+     "risk_contribution_fraction": 0.2909747288944708
+    },
+    {
+     "ticker": "DEMO-TECHB",
+     "weight": 0.2,
+     "standalone_volatility": 0.3385359459710309,
+     "risk_contribution": 0.06321847378453718,
+     "risk_contribution_fraction": 0.32313589285209965
+    },
+    {
+     "ticker": "DEMO-BOND",
+     "weight": 0.15,
+     "standalone_volatility": 0.059778000273813095,
+     "risk_contribution": -0.001985784033563025,
+     "risk_contribution_fraction": -0.010150167479269044
+    },
+    {
+     "ticker": "DEMO-SMALL",
+     "weight": 0.05,
+     "standalone_volatility": 0.6219194697245894,
+     "risk_contribution": 0.016638881599936504,
+     "risk_contribution_fraction": 0.08504823890846508
+    }
+   ],
+   "ranking_by_risk_contribution": [
+    "DEMO-TECHB",
+    "DEMO-BROAD",
+    "DEMO-TECHA",
+    "DEMO-SMALL",
+    "DEMO-BOND"
+   ]
+  },
+  "scenario": null,
+  "warnings": [
+   "Some holdings have negative risk contributions, so positive contributions add up to more than 100%."
+  ]
+ },
+ "scenario": {
+  "model": {
+   "id": "historical-sample-252",
+   "version": "1.0.0",
+   "status": "historical",
+   "estimator": "Sample covariance (denominator n-1) of daily adjusted-close simple returns on complete-case aligned sessions",
+   "label": "Historical annualized volatility (trailing 252 US trading sessions)",
+   "note": "Historical estimate, not a forecast.",
+   "annualization_factor": 252,
+   "volatility_units": "annualized standard deviation, as a fraction (0.15 = 15%)",
+   "horizon": null,
+   "limitations": [
+    "Describes the past 252 sessions for a constant-weight hypothetical portfolio; it is not account performance and does not predict future losses.",
+    "Volatility is not the probability or size of a loss, and excludes liquidity, jump and tail-dependence risk.",
+    "A negative risk contribution is specific to this covariance estimate and is not guaranteed protection in a market crisis."
+   ]
+  },
+  "data": {
+   "provider": "fixture-synthetic-v1",
+   "demo": true,
+   "label": "Demo data: synthetic fixture prices, not market data.",
+   "adjustment": "synthetic (no corporate actions)",
+   "retrieved_at": null,
+   "cache_hits": 0,
+   "calendar": "us-equity-sessions-2026.1",
+   "as_of": "2026-12-18T18:00:00-05:00",
+   "last_completed_session": "2026-12-18",
+   "anchor_session": "2025-12-17",
+   "first_return_date": "2025-12-18",
+   "last_return_date": "2026-12-18",
+   "observations": 252,
+   "scheduled_returns": 252,
+   "dropped_dates": [],
+   "missing_returns_by_symbol": {
+    "DEMO-BROAD": 0,
+    "DEMO-TECHA": 0,
+    "DEMO-TECHB": 0,
+    "DEMO-BOND": 0,
+    "DEMO-SMALL": 0
+   }
+  },
+  "symbols": [
+   "DEMO-BROAD",
+   "DEMO-TECHA",
+   "DEMO-TECHB",
+   "DEMO-BOND",
+   "DEMO-SMALL"
+  ],
+  "covariance_annualized": [
+   [
+    0.028190493037929937,
+    0.03903483886754796,
+    0.042842002683189044,
+    -0.00262412177867783,
+    0.05000397525110173
+   ],
+   [
+    0.03903483886754796,
+    0.09226033784851674,
+    0.09506021921229393,
+    -0.003979856495345727,
+    0.06409059341880169
+   ],
+   [
+    0.042842002683189044,
+    0.09506021921229393,
+    0.11460658671450079,
+    -0.004754839712169115,
+    0.06967077611202205
+   ],
+   [
+    -0.00262412177867783,
+    -0.003979856495345727,
+    -0.004754839712169115,
+    0.0035734093167359986,
+    -0.006588444750011861
+   ],
+   [
+    0.05000397525110173,
+    0.06409059341880169,
+    0.06967077611202205,
+    -0.006588444750011861,
+    0.3867838268225145
+   ]
+  ],
+  "correlation": [
+   [
+    1.0,
+    0.7654089477637884,
+    0.7537262473337196,
+    -0.2614515778908089,
+    0.47887155732555575
+   ],
+   [
+    0.7654089477637884,
+    1.0,
+    0.9244565460062337,
+    -0.2191888760375266,
+    0.33927559395087054
+   ],
+   [
+    0.7537262473337196,
+    0.9244565460062337,
+    1.0,
+    -0.2349577147094204,
+    0.33091138273690357
+   ],
+   [
+    -0.2614515778908089,
+    -0.2191888760375266,
+    -0.2349577147094204,
+    1.0,
+    -0.17721781296961725
+   ],
+   [
+    0.47887155732555575,
+    0.33927559395087054,
+    0.33091138273690357,
+    -0.17721781296961725,
+    1.0
+   ]
+  ],
+  "correlation_unavailable_reason": null,
+  "baseline": {
+   "volatility": 0.19564051899821752,
+   "largest_positive_contributor": "DEMO-TECHB",
+   "contribution_fraction_unavailable_reason": null,
+   "holdings": [
+    {
+     "ticker": "DEMO-BROAD",
+     "weight": 0.4,
+     "standalone_volatility": 0.16790024728370692,
+     "risk_contribution": 0.060842500671026985,
+     "risk_contribution_fraction": 0.3109913068242337
+    },
+    {
+     "ticker": "DEMO-TECHA",
+     "weight": 0.2,
+     "standalone_volatility": 0.3037438688245686,
+     "risk_contribution": 0.0569264469762799,
+     "risk_contribution_fraction": 0.2909747288944708
+    },
+    {
+     "ticker": "DEMO-TECHB",
+     "weight": 0.2,
+     "standalone_volatility": 0.3385359459710309,
+     "risk_contribution": 0.06321847378453718,
+     "risk_contribution_fraction": 0.32313589285209965
+    },
+    {
+     "ticker": "DEMO-BOND",
+     "weight": 0.15,
+     "standalone_volatility": 0.059778000273813095,
+     "risk_contribution": -0.001985784033563025,
+     "risk_contribution_fraction": -0.010150167479269044
+    },
+    {
+     "ticker": "DEMO-SMALL",
+     "weight": 0.05,
+     "standalone_volatility": 0.6219194697245894,
+     "risk_contribution": 0.016638881599936504,
+     "risk_contribution_fraction": 0.08504823890846508
+    }
+   ],
+   "ranking_by_risk_contribution": [
+    "DEMO-TECHB",
+    "DEMO-BROAD",
+    "DEMO-TECHA",
+    "DEMO-SMALL",
+    "DEMO-BOND"
+   ]
+  },
+  "scenario": {
+   "volatility": 0.15207855352667418,
+   "largest_positive_contributor": "DEMO-BROAD",
+   "contribution_fraction_unavailable_reason": null,
+   "holdings": [
+    {
+     "ticker": "DEMO-BROAD",
+     "weight": 0.4,
+     "standalone_volatility": 0.16790024728370692,
+     "risk_contribution": 0.06183462790502003,
+     "risk_contribution_fraction": 0.40659663358893267
+    },
+    {
+     "ticker": "DEMO-TECHA",
+     "weight": 0.05,
+     "standalone_volatility": 0.3037438688245686,
+     "risk_contribution": 0.013561928374405901,
+     "risk_contribution_fraction": 0.08917712629366359
+    },
+    {
+     "ticker": "DEMO-TECHB",
+     "weight": 0.2,
+     "standalone_volatility": 0.3385359459710309,
+     "risk_contribution": 0.06163685172152861,
+     "risk_contribution_fraction": 0.4052961465780753
+    },
+    {
+     "ticker": "DEMO-BOND",
+     "weight": 0.3,
+     "standalone_volatility": 0.059778000273813095,
+     "risk_contribution": -0.002874190122205126,
+     "risk_contribution_fraction": -0.018899378351208477
+    },
+    {
+     "ticker": "DEMO-SMALL",
+     "weight": 0.05,
+     "standalone_volatility": 0.6219194697245894,
+     "risk_contribution": 0.017919335647924767,
+     "risk_contribution_fraction": 0.1178294718905369
+    }
+   ],
+   "ranking_by_risk_contribution": [
+    "DEMO-BROAD",
+    "DEMO-TECHB",
+    "DEMO-SMALL",
+    "DEMO-TECHA",
+    "DEMO-BOND"
+   ],
+   "volatility_change": -0.04356196547154334,
+   "risk_contribution_change": {
+    "DEMO-BROAD": 0.0009921272339930426,
+    "DEMO-TECHA": -0.043364518601874,
+    "DEMO-TECHB": -0.0015816220630085753,
+    "DEMO-BOND": -0.0008884060886421006,
+    "DEMO-SMALL": 0.001280454047988263
+   }
+  },
+  "warnings": [
+   "Some holdings have negative risk contributions, so positive contributions add up to more than 100%."
+  ]
+ },
+ "error": {
+  "error": {
+   "code": "data_unavailable",
+   "message": "Price data for some holdings cannot support this analysis.",
+   "issues": [
+    {
+     "symbol": "DEMO-EURO",
+     "code": "unsupported_currency",
+     "reason": "DEMO-EURO is priced in EUR; only USD instruments are supported.",
+     "remediation": "Remove or replace this holding and run the analysis again."
+    },
+    {
+     "symbol": "DEMO-NEWFUND",
+     "code": "insufficient_history",
+     "reason": "DEMO-NEWFUND has insufficient available history: first close in the window is 2026-09-25, but the analysis needs closes from 2025-12-17.",
+     "remediation": "Use a security with at least one year of trading history. Remove or replace this holding and run the analysis again."
+    }
+   ]
+  }
+ },
+ "health": {
+  "status": "ok",
+  "api_version": "0.2.0",
+  "provider": "fixture-synthetic-v1",
+  "demo": true,
+  "default_source": "market",
+  "sources": {
+   "market": {
+    "provider": "fixture-synthetic-v1",
+    "demo": true,
+    "label": "Demo data: synthetic fixture prices, not market data."
+   },
+   "demo": {
+    "provider": "fixture-synthetic-v1",
+    "demo": true,
+    "label": "Demo data: synthetic fixture prices, not market data."
+   }
+  }
+ }
+}

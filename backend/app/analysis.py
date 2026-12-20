@@ -7,9 +7,15 @@ from datetime import datetime, timedelta, timezone
 import numpy as np
 
 from . import calendar as cal
-from .data_policy import DataIssue, DataPolicyError, ReturnWindow, build_return_window
+from .data_policy import (
+    REMOVE_OR_REPLACE,
+    DataIssue,
+    DataPolicyError,
+    ReturnWindow,
+    build_return_window,
+)
 from .portfolio import Portfolio, InputIssue, PortfolioInputError
-from .providers import PriceProvider
+from .providers import PriceBatch, PriceProvider, instrument_issue
 from .risk import (
     TRADING_DAYS_PER_YEAR,
     PortfolioRisk,
@@ -81,25 +87,19 @@ def _portfolio_block(symbols: list[str], risk: PortfolioRisk) -> dict:
     }
 
 
-def analyze(
-    provider: PriceProvider,
-    baseline: Portfolio,
-    scenario: Portfolio | None = None,
-    as_of: datetime | None = None,
-) -> dict:
-    if scenario is not None and sorted(scenario.symbols) != sorted(baseline.symbols):
-        raise PortfolioInputError(
-            [
-                InputIssue(
-                    "scenario_universe",
-                    "Scenario must use exactly the same tickers as the baseline "
-                    "(set a weight to 0 instead of removing a holding).",
-                )
-            ]
-        )
+def _resolve_as_of(provider: PriceProvider, as_of: datetime | None) -> datetime:
     if as_of is None:
         as_of = provider.default_as_of() or datetime.now(timezone.utc)
-    symbols = baseline.symbols
+    return as_of
+
+
+def load_window(
+    provider: PriceProvider, symbols: list[str], as_of: datetime
+) -> tuple[PriceBatch, ReturnWindow]:
+    """Fetch prices and apply the §5 policy; every per-symbol problem at once.
+
+    Raises DataPolicyError (or the provider's ProviderUnavailableError).
+    """
     try:
         last = cal.last_completed_session(as_of)
         cal.sessions_ending(last, 253)  # the whole window must be in calendar range
@@ -117,19 +117,74 @@ def analyze(
     start = last - timedelta(days=400)  # ample buffer before the anchor session
     batch = provider.fetch(symbols, start, last)
 
-    currency_issues = [
-        DataIssue(s, "unsupported_currency",
-                  f"{s} is priced in {batch.info[s].currency}; only USD instruments are supported.",
-                  "Remove or replace this holding and run the analysis again.")
-        for s in symbols
-        if s in batch.info and batch.info[s].currency != "USD"
-    ]
+    scope_issues = []
+    for s in symbols:
+        if s in batch.info and s in batch.adjusted_closes:
+            problem = instrument_issue(batch.info[s])
+            if problem:
+                scope_issues.append(DataIssue(s, problem[0], problem[1], REMOVE_OR_REPLACE))
+    flagged = {i.symbol for i in scope_issues}
     try:
-        window: ReturnWindow = build_return_window(batch.adjusted_closes, symbols, as_of)
+        window = build_return_window(batch.adjusted_closes, symbols, as_of)
     except DataPolicyError as e:
-        raise DataPolicyError(currency_issues + e.issues) from None
-    if currency_issues:
-        raise DataPolicyError(currency_issues)
+        # One issue per symbol: an out-of-scope instrument is reported as that.
+        err = DataPolicyError(scope_issues + [i for i in e.issues if i.symbol not in flagged])
+        err.batch = batch
+        raise err from None
+    if scope_issues:
+        err = DataPolicyError(scope_issues)
+        err.batch = batch
+        raise err
+    return batch, window
+
+
+def check_symbol(provider: PriceProvider, symbol: str, as_of: datetime | None = None) -> dict:
+    """Lookup/validation for one ticker under the same rules as the analysis."""
+    as_of = _resolve_as_of(provider, as_of)
+    issues: list[dict] = []
+    window = None
+    batch = None
+    try:
+        batch, window = load_window(provider, [symbol], as_of)
+    except DataPolicyError as e:
+        issues = [i.as_dict() for i in e.issues]
+        # Still fetch the description if the provider returned one.
+        batch = getattr(e, "batch", None)
+    info = None
+    if batch is not None and symbol in batch.info:
+        info = batch.info[symbol]
+    return {
+        "symbol": symbol,
+        "valid": not issues,
+        "name": info.name if info else None,
+        "currency": info.currency if info else None,
+        "instrument_type": info.instrument_type if info else None,
+        "exchange": info.exchange if info else None,
+        "observations": window.observations if window else None,
+        "last_completed_session": cal.last_completed_session(as_of).isoformat(),
+        "issues": issues,
+    }
+
+
+def analyze(
+    provider: PriceProvider,
+    baseline: Portfolio,
+    scenario: Portfolio | None = None,
+    as_of: datetime | None = None,
+) -> dict:
+    if scenario is not None and sorted(scenario.symbols) != sorted(baseline.symbols):
+        raise PortfolioInputError(
+            [
+                InputIssue(
+                    "scenario_universe",
+                    "Scenario must use exactly the same tickers as the baseline "
+                    "(set a weight to 0 instead of removing a holding).",
+                )
+            ]
+        )
+    as_of = _resolve_as_of(provider, as_of)
+    symbols = baseline.symbols
+    batch, window = load_window(provider, symbols, as_of)
 
     S = annualize_covariance(sample_covariance(window.returns))
     base_risk = portfolio_risk_from_returns(np.array(baseline.weights), window.returns)
@@ -153,6 +208,8 @@ def analyze(
             "demo": provider.is_demo,
             "label": provider.data_label,
             "adjustment": batch.adjustment,
+            "retrieved_at": batch.retrieved_at,
+            "cache_hits": batch.cache_hits,
             "calendar": cal.CALENDAR_VERSION,
             "as_of": as_of.isoformat(),
             "last_completed_session": window.last_session.isoformat(),

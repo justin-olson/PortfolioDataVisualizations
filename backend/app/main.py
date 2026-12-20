@@ -1,22 +1,35 @@
-"""Minimal FastAPI app. Milestone 1 serves the labeled synthetic fixture only."""
+"""FastAPI app: market data via yfinance by default, labeled demo fixture on request.
+
+``PRE_PROVIDER=fixture`` makes the demo fixture the default source (offline use).
+A request can also ask for ``"source": "demo"`` explicitly.
+"""
 
 from __future__ import annotations
 
 import os
 from datetime import datetime
+from typing import Literal
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictFloat, StrictInt
 
-from .analysis import analyze
+from .analysis import analyze, check_symbol
 from .data_policy import DataPolicyError
-from .portfolio import MAX_HOLDINGS, PortfolioInputError, validate_portfolio
-from .providers import FixtureProvider
+from .portfolio import (
+    MAX_HOLDINGS,
+    TICKER_PATTERN,
+    PortfolioInputError,
+    normalize_ticker,
+    validate_portfolio,
+)
+from .providers import FixtureProvider, ProviderUnavailableError
+from .yahoo import YFinanceProvider
 
-API_VERSION = "0.1.0"
+API_VERSION = "0.2.0"
+Source = Literal["market", "demo"]
 
 
 class Holding(BaseModel):
@@ -36,6 +49,9 @@ class AnalyzeRequest(BaseModel):
     holdings: list[Holding] = Field(min_length=1, max_length=MAX_HOLDINGS)
     scenario: Scenario | None = None
     model: str = "historical-sample-252"
+    source: Source | None = Field(
+        default=None, description="'market' (yfinance) or 'demo' (synthetic fixture); default per server"
+    )
     as_of: datetime | None = Field(
         default=None, description="Timezone-aware request time; defaults to the provider's"
     )
@@ -45,11 +61,28 @@ def _error(status: int, code: str, message: str, issues: list[dict]) -> JSONResp
     return JSONResponse(status_code=status, content={"error": {"code": code, "message": message, "issues": issues}})
 
 
-def create_app(provider=None) -> FastAPI:
+def _provider_error(e: ProviderUnavailableError) -> JSONResponse:
+    # One HTTP status for the response; each issue keeps its own symbol's cause.
+    status = 429 if e.code == "rate_limited" else 503
+    return _error(status, e.code, e.message, [f.as_dict() for f in e.failures])
+
+
+def create_app(provider=None, demo_provider=None) -> FastAPI:
+    """``provider`` serves source='market'; ``demo_provider`` serves source='demo'.
+
+    With no arguments the market source is yfinance unless PRE_PROVIDER=fixture.
+    """
     app = FastAPI(title="Portfolio Risk Explorer API", version=API_VERSION)
-    app.state.provider = provider or FixtureProvider()
-    origins = [o for o in os.environ.get("PRE_CORS_ORIGINS", "http://localhost:3000").split(",") if o]
+    demo = demo_provider or FixtureProvider()
+    if provider is None:
+        provider = demo if os.environ.get("PRE_PROVIDER", "yfinance") == "fixture" else YFinanceProvider()
+    app.state.providers = {"market": provider, "demo": demo}
+    app.state.default_source = "demo" if provider is demo else "market"
+    origins = [o for o in os.environ.get("PRE_CORS_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173").split(",") if o]
     app.add_middleware(CORSMiddleware, allow_origins=origins, allow_methods=["GET", "POST"], allow_headers=["Content-Type"])
+
+    def pick(source: str | None):
+        return app.state.providers[source or app.state.default_source]
 
     @app.exception_handler(RequestValidationError)
     async def _validation(_: Request, exc: RequestValidationError):
@@ -66,8 +99,29 @@ def create_app(provider=None) -> FastAPI:
 
     @app.get("/api/health")
     def health():
-        p = app.state.provider
-        return {"status": "ok", "api_version": API_VERSION, "provider": p.provider_id, "demo": p.is_demo}
+        p = pick(None)
+        return {
+            "status": "ok",
+            "api_version": API_VERSION,
+            "provider": p.provider_id,
+            "demo": p.is_demo,
+            "default_source": app.state.default_source,
+            "sources": {k: {"provider": v.provider_id, "demo": v.is_demo, "label": v.data_label}
+                        for k, v in app.state.providers.items()},
+        }
+
+    @app.get("/api/securities/lookup")
+    def lookup(symbol: str = Query(min_length=1, max_length=20), source: Source | None = None):
+        sym = normalize_ticker(symbol)
+        if not TICKER_PATTERN.match(sym):
+            return _error(422, "invalid_symbol", f"'{symbol}' is not a valid ticker symbol.",
+                          [{"symbol": symbol, "code": "invalid_symbol",
+                            "reason": f"'{symbol}' is not a valid ticker symbol.",
+                            "remediation": "Enter a US ticker symbol such as SPY or BRK-B."}])
+        try:
+            return check_symbol(pick(source), sym)
+        except ProviderUnavailableError as e:
+            return _provider_error(e)
 
     @app.post("/api/portfolio/analyze")
     def analyze_endpoint(req: AnalyzeRequest):
@@ -86,7 +140,7 @@ def create_app(provider=None) -> FastAPI:
                 if req.scenario
                 else None
             )
-            return analyze(app.state.provider, base, scen, req.as_of)
+            return analyze(pick(req.source), base, scen, req.as_of)
         except PortfolioInputError as e:
             return _error(422, "invalid_portfolio", "The portfolio input is not valid.",
                           [i.as_dict() for i in e.issues])
@@ -94,6 +148,8 @@ def create_app(provider=None) -> FastAPI:
             return _error(422, "data_unavailable",
                           "Price data for some holdings cannot support this analysis.",
                           [i.as_dict() for i in e.issues])
+        except ProviderUnavailableError as e:
+            return _provider_error(e)
 
     return app
 
