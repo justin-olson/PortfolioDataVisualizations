@@ -14,7 +14,7 @@ from .data_policy import (
     ReturnWindow,
     build_return_window,
 )
-from .portfolio import Portfolio, InputIssue, PortfolioInputError
+from .portfolio import WEIGHT_SUM_TOLERANCE, Portfolio, InputIssue, PortfolioInputError
 from .providers import PriceBatch, PriceProvider, instrument_issue
 from .risk import (
     EWMA_INIT_RETURNS,
@@ -25,8 +25,7 @@ from .risk import (
     VolatilityForecast,
     annualize_covariance,
     correlation_from_covariance,
-    ewma_covariance,
-    forecast_volatility,
+    forecast_volatility_from_returns,
     portfolio_risk_from_returns,
     sample_covariance,
 )
@@ -52,14 +51,24 @@ MODEL = {
     ],
 }
 
-# The milestone 3 benchmark panel (research/preregistration/m3-benchmark.json),
-# used only to say when a portfolio is outside what was tested. A research test
-# checks these against the frozen pre-registration.
-BENCHMARK_SYMBOLS = frozenset(
-    "SPY EFA IWM QQQ XLK XLF XLE XLV XLP AAPL MSFT JPM XOM JNJ AGG IEF TLT GLD".split()
-)
-BENCHMARK_MIN_HOLDINGS = 2
-BENCHMARK_MAX_HOLDINGS = 6
+# The milestone 3 benchmark portfolios (research/preregistration/m3-benchmark.json),
+# used only to say when a portfolio is outside what was tested. The benchmark
+# tested these fixed holdings and weights, not other combinations of the same
+# securities. A research test checks this copy against the frozen
+# pre-registration.
+BENCHMARK_PORTFOLIOS = {
+    "DE1": {"SPY": 0.6, "EFA": 0.25, "IWM": 0.15},
+    "DE2": {"XLK": 0.2, "XLF": 0.2, "XLE": 0.2, "XLV": 0.2, "XLP": 0.2},
+    "CE1": {"AAPL": 0.35, "MSFT": 0.35, "QQQ": 0.3},
+    "CE2": {"AAPL": 0.2, "MSFT": 0.2, "JPM": 0.2, "XOM": 0.2, "JNJ": 0.2},
+    "SB1": {"SPY": 0.6, "AGG": 0.4},
+    "SB2": {"QQQ": 0.5, "TLT": 0.5},
+    "MA1": {"SPY": 0.3, "EFA": 0.15, "TLT": 0.2, "IEF": 0.15, "GLD": 0.2},
+    "MA2": {"SPY": 0.25, "EFA": 0.1, "IWM": 0.05, "AGG": 0.3, "GLD": 0.15, "XLE": 0.15},
+}
+BENCHMARK_SYMBOLS = frozenset(s for p in BENCHMARK_PORTFOLIOS.values() for s in p)
+BENCHMARK_MIN_HOLDINGS = min(len(p) for p in BENCHMARK_PORTFOLIOS.values())
+BENCHMARK_MAX_HOLDINGS = max(len(p) for p in BENCHMARK_PORTFOLIOS.values())
 
 FORECAST_MODEL = {
     "id": "ewma-0.94-21d",
@@ -136,11 +145,12 @@ def _portfolio_block(symbols: list[str], risk: PortfolioRisk) -> dict:
 
 
 FORECAST_UNAVAILABLE = (
-    "The forecast variance is zero or not positive for these weights, so no forecast is shown."
+    "For these weights the forecast volatility is zero or too small to tell apart from rounding "
+    "error (the holdings offset each other), so no forecast is shown."
 )
 
 
-def _add_forecast(block: dict, fc: VolatilityForecast | None) -> None:
+def _add_forecast(block: dict, fc: VolatilityForecast | None, scope_notes: list[str]) -> None:
     block["forecast"] = (
         None
         if fc is None
@@ -152,23 +162,45 @@ def _add_forecast(block: dict, fc: VolatilityForecast | None) -> None:
         }
     )
     block["forecast_unavailable_reason"] = FORECAST_UNAVAILABLE if fc is None else None
+    block["forecast_scope_notes"] = scope_notes
 
 
-def _forecast_scope_notes(symbols: list[str]) -> list[str]:
-    """Plain statements of how this portfolio differs from what the benchmark tested."""
-    notes = []
-    n = len(symbols)
+def _is_benchmark_portfolio(held: dict[str, float]) -> bool:
+    return any(
+        held.keys() == p.keys() and all(abs(held[s] - w) <= WEIGHT_SUM_TOLERANCE for s, w in p.items())
+        for p in BENCHMARK_PORTFOLIOS.values()
+    )
+
+
+def _forecast_scope_notes(symbols: list[str], weights) -> list[str]:
+    """Plain statements of how these weights differ from what the benchmark tested.
+
+    Holdings at 0% do not affect the forecast and are not counted. Empty only
+    for one of the benchmark's own portfolios (weights within 0.01 pp).
+    """
+    held = {s: float(w) for s, w in zip(symbols, weights) if w != 0}
+    if _is_benchmark_portfolio(held):
+        return []
+    notes = [
+        f"The benchmark tested {len(BENCHMARK_PORTFOLIOS)} fixed portfolios; this combination of "
+        "holdings and weights is not one of them."
+    ]
+    n = len(held)
+    noun = "holding" if n == 1 else "holdings"
+    if n != len(symbols):
+        noun += " above 0%"
     if not BENCHMARK_MIN_HOLDINGS <= n <= BENCHMARK_MAX_HOLDINGS:
         notes.append(
             f"The benchmark tested portfolios of {BENCHMARK_MIN_HOLDINGS} to "
-            f"{BENCHMARK_MAX_HOLDINGS} holdings; this one has {n}."
+            f"{BENCHMARK_MAX_HOLDINGS} holdings; this one has {n} {noun}."
         )
-    outside = [s for s in symbols if s not in BENCHMARK_SYMBOLS]
-    if outside:
-        notes.append(
-            f"{len(outside)} of {n} holdings were not among the benchmark's "
-            f"{len(BENCHMARK_SYMBOLS)} securities."
-        )
+    outside = [s for s in held if s not in BENCHMARK_SYMBOLS]
+    securities = f"the benchmark's {len(BENCHMARK_SYMBOLS)} securities"
+    if n == 1 and outside:
+        notes.append(f"Its only {noun} is not among {securities}.")
+    elif outside:
+        verb = "is" if len(outside) == 1 else "are"
+        notes.append(f"{len(outside)} of its {n} {noun} {verb} not among {securities}.")
     return notes
 
 
@@ -273,8 +305,6 @@ def analyze(
 
     S = annualize_covariance(sample_covariance(window.returns))
     base_risk = portfolio_risk_from_returns(np.array(baseline.weights), window.returns)
-    # Forward forecast: one EWMA matrix on the same window, for every portfolio.
-    C_fc = ewma_covariance(window.returns)
 
     warnings: list[str] = []
     single = len(symbols) == 1
@@ -291,7 +321,6 @@ def analyze(
     result = {
         "model": MODEL,
         "forecast_model": FORECAST_MODEL,
-        "forecast_scope_notes": _forecast_scope_notes(symbols),
         "data": {
             "provider": provider.provider_id,
             "demo": provider.is_demo,
@@ -318,11 +347,12 @@ def analyze(
         "scenario": None,
         "warnings": warnings,
     }
-    base_fc = forecast_volatility(np.array(baseline.weights), C_fc)
-    _add_forecast(result["baseline"], base_fc)
+    # Forward forecast: the same EWMA estimate on the same window for every portfolio.
+    base_fc = forecast_volatility_from_returns(np.array(baseline.weights), window.returns)
+    _add_forecast(result["baseline"], base_fc, _forecast_scope_notes(symbols, baseline.weights))
 
     if scenario is not None:
-        # Same symbol order, same covariance matrices, same window as baseline.
+        # Same symbol order, same covariance estimates, same window as baseline.
         by_sym = dict(zip(scenario.symbols, scenario.weights))
         w_s = np.array([by_sym[s] for s in symbols])
         scen_risk = portfolio_risk_from_returns(w_s, window.returns)
@@ -332,8 +362,8 @@ def analyze(
             s: float(scen_risk.risk_contribution[i] - base_risk.risk_contribution[i])
             for i, s in enumerate(symbols)
         }
-        scen_fc = forecast_volatility(w_s, C_fc)
-        _add_forecast(block, scen_fc)
+        scen_fc = forecast_volatility_from_returns(w_s, window.returns)
+        _add_forecast(block, scen_fc, _forecast_scope_notes(symbols, w_s))
         block["forecast_change"] = (
             None
             if base_fc is None or scen_fc is None

@@ -261,7 +261,7 @@ def test_forecast_does_not_depend_on_holding_order():
     assert a["annualized_volatility"] == pytest.approx(b["annualized_volatility"], rel=1e-12)
 
 
-def test_scenario_forecast_uses_same_matrix_and_unchanged_weights_give_zero_change():
+def test_scenario_forecast_uses_same_estimate_and_unchanged_weights_give_zero_change():
     same = post({"holdings": BASE, "scenario": {"holdings": BASE[::-1]}}).json()["scenario"]
     assert same["forecast_change"] == {"horizon_volatility": 0.0, "annualized_volatility": 0.0}
 
@@ -280,16 +280,63 @@ def test_scenario_forecast_uses_same_matrix_and_unchanged_weights_give_zero_chan
     )
 
 
+NOT_BENCHMARK = (
+    "The benchmark tested 8 fixed portfolios; this combination of holdings and weights is not one of them."
+)
+
+
 def test_forecast_scope_notes_say_how_the_portfolio_differs_from_the_benchmark():
     j = post({"holdings": BASE}).json()
-    assert j["forecast_scope_notes"] == ["5 of 5 holdings were not among the benchmark's 18 securities."]
-    one = post({"holdings": [{"ticker": "DEMO-BROAD", "weight": 1.0}]}).json()
-    assert one["forecast_scope_notes"][0] == "The benchmark tested portfolios of 2 to 6 holdings; this one has 1."
-    assert one["baseline"]["forecast"]["annualized_volatility"] > 0
+    assert "forecast_scope_notes" not in j  # per portfolio, since they depend on the weights
+    assert j["baseline"]["forecast_scope_notes"] == [
+        NOT_BENCHMARK,
+        "5 of its 5 holdings are not among the benchmark's 18 securities.",
+    ]
+    one = post({"holdings": [{"ticker": "DEMO-BROAD", "weight": 1.0}]}).json()["baseline"]
+    assert one["forecast_scope_notes"] == [
+        NOT_BENCHMARK,
+        "The benchmark tested portfolios of 2 to 6 holdings; this one has 1 holding.",
+        "Its only holding is not among the benchmark's 18 securities.",
+    ]
+    assert one["forecast"]["annualized_volatility"] > 0
 
 
-def test_forecast_scope_notes_empty_inside_tested_scope():
+def test_scenario_has_its_own_forecast_scope_notes():
+    # Review finding: a baseline inside the tested size can be resized to a
+    # single holding; the scenario must say so itself.
+    scen = [{"ticker": h["ticker"], "weight": 1.0 if h["ticker"] == "DEMO-BROAD" else 0.0} for h in BASE]
+    j = post({"holdings": BASE, "scenario": {"holdings": scen}}).json()
+    assert j["baseline"]["forecast_scope_notes"] == post({"holdings": BASE}).json()["baseline"]["forecast_scope_notes"]
+    assert j["scenario"]["forecast_scope_notes"] == [
+        NOT_BENCHMARK,
+        "The benchmark tested portfolios of 2 to 6 holdings; this one has 1 holding above 0%.",
+        "Its only holding above 0% is not among the benchmark's 18 securities.",
+    ]
+
+
+def test_forecast_scope_notes_by_weights():
     from app.analysis import _forecast_scope_notes
 
-    assert _forecast_scope_notes(["SPY", "AGG"]) == []
-    assert len(_forecast_scope_notes(["SPY", "EFA", "IWM", "AGG", "GLD", "XLE", "TLT"])) == 1
+    # Only the benchmark's own portfolios have no notes.
+    assert _forecast_scope_notes(["SPY", "AGG"], [0.6, 0.4]) == []
+    assert _forecast_scope_notes(["AGG", "SPY", "TLT"], [0.4, 0.6, 0.0]) == []  # 0% rows ignored
+    assert _forecast_scope_notes(["SPY", "AGG"], [0.60005, 0.39995]) == []  # within 0.01 pp
+    # Benchmark securities in an untested pair or with other weights.
+    assert _forecast_scope_notes(["SPY", "TLT"], [0.5, 0.5]) == [NOT_BENCHMARK]
+    assert _forecast_scope_notes(["SPY", "AGG"], [0.5, 0.5]) == [NOT_BENCHMARK]
+    assert _forecast_scope_notes(["SPY", "AGG"], [1.0, 0.0]) == [
+        NOT_BENCHMARK,
+        "The benchmark tested portfolios of 2 to 6 holdings; this one has 1 holding above 0%.",
+    ]
+    seven = ["SPY", "EFA", "IWM", "AGG", "GLD", "XLE", "TLT"]
+    assert _forecast_scope_notes(seven, [1 / 7] * 7) == [
+        NOT_BENCHMARK,
+        "The benchmark tested portfolios of 2 to 6 holdings; this one has 7 holdings.",
+    ]
+    assert _forecast_scope_notes(["SPY", "VTI", "BND"], [0.5, 0.3, 0.2]) == [
+        NOT_BENCHMARK,
+        "2 of its 3 holdings are not among the benchmark's 18 securities.",
+    ]
+    assert _forecast_scope_notes(["SPY", "VTI", "AGG"], [0.5, 0.5, 0.0])[1] == (
+        "1 of its 2 holdings above 0% is not among the benchmark's 18 securities."
+    )

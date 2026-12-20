@@ -265,25 +265,67 @@ def test_ewma_updates_are_not_demeaned_and_need_more_than_seed():
         ewma_covariance(bad)
 
 
-def test_forecast_scales_one_daily_variance():
-    from app.risk import forecast_volatility
+def test_forecast_equals_quadratic_form_on_the_ewma_matrix():
+    from app.risk import ewma_covariance, forecast_volatility_from_returns
 
-    C = np.array([[1e-4, 2e-5], [2e-5, 4e-4]])
-    w = np.array([0.5, 0.5])
-    f = w @ C @ w
-    fc = forecast_volatility(w, C)
-    assert fc.daily_variance == f and fc.horizon_sessions == 21
-    assert fc.horizon_volatility == pytest.approx(math.sqrt(21 * f), rel=1e-15)
-    assert fc.annualized_volatility == pytest.approx(math.sqrt(252 * f), rel=1e-15)
+    R = _random_returns()
+    w = np.array([0.3, 0.25, 0.2, 0.1, 0.1, 0.05])
+    f = w @ ewma_covariance(R) @ w
+    fc = forecast_volatility_from_returns(w, R)
+    assert fc.daily_variance == pytest.approx(f, rel=1e-12) and fc.horizon_sessions == 21
+    assert fc.horizon_volatility == pytest.approx(math.sqrt(21 * fc.daily_variance), rel=1e-15)
+    assert fc.annualized_volatility == pytest.approx(math.sqrt(252 * fc.daily_variance), rel=1e-15)
     # The 21-day value is the annualized one scaled by sqrt(21/252).
     assert fc.horizon_volatility == pytest.approx(fc.annualized_volatility * math.sqrt(21 / 252), rel=1e-12)
 
 
-def test_forecast_unavailable_for_zero_variance_and_rejects_bad_input():
-    from app.risk import forecast_volatility
+def test_forecast_by_hand():
+    from app.risk import forecast_volatility_from_returns
 
-    assert forecast_volatility(np.array([1.0, 0.0]), np.array([[0.0, 0.0], [0.0, 1e-4]])) is None
+    # 20 seed returns, then two zero-mean updates of the portfolio return.
+    x = np.random.default_rng(11).normal(0, 0.01, (22, 2))
+    w = np.array([0.25, 0.75])
+    p = x @ w
+    f = np.var(p[:20], ddof=1)
+    for r in p[20:]:
+        f = 0.94 * f + 0.06 * r * r
+    assert forecast_volatility_from_returns(w, x).daily_variance == pytest.approx(f, rel=1e-13)
+
+
+def test_hedged_forecast_is_not_rounding_noise():
+    # Review finding: k/(1+k) of x and 1/(1+k) of -kx offset exactly (long
+    # only, weights sum to 1). The quadratic form on the EWMA matrix leaves
+    # ~1e-8 relative noise in many of these cases, above the cutoff; the
+    # returns route leaves ~1e-17, below it. Either way, no number is shown.
+    from app.risk import forecast_volatility_from_returns
+
+    for seed in range(20):
+        for k in (0.3, 0.7, 1.3, 2.9):
+            x = np.random.default_rng(seed).normal(0, 0.01, 252)
+            R = np.column_stack([x, -k * x])
+            assert forecast_volatility_from_returns(np.array([k / (1 + k), 1 / (1 + k)]), R) is None
+
+    x = np.random.default_rng(23).normal(0, 0.01, 252)
+    # A real, small residual risk is still a forecast.
+    noise = np.random.default_rng(24).normal(0, 1e-6, 252)
+    near = np.column_stack([x, -0.7 * x + noise])
+    fc = forecast_volatility_from_returns(np.array([0.7 / 1.7, 1 / 1.7]), near)
+    assert fc is not None and 0 < fc.annualized_volatility < 1e-4
+
+
+def test_forecast_unavailable_for_zero_variance_and_rejects_bad_input():
+    from app.risk import forecast_volatility_from_returns
+
+    R = np.column_stack([np.zeros(40), np.random.default_rng(3).normal(0, 0.01, 40)])
+    assert forecast_volatility_from_returns(np.array([1.0, 0.0]), R) is None
+    assert forecast_volatility_from_returns(np.array([0.0, 1.0]), R) is not None
     with pytest.raises(RiskInputError):
-        forecast_volatility(np.array([0.5, 0.5, 0.0]), np.eye(2))
+        forecast_volatility_from_returns(np.array([0.5, 0.5, 0.0]), R)
     with pytest.raises(RiskInputError):
-        forecast_volatility(np.array([0.5, 0.5]), np.array([[1e-4, 2e-4], [2e-4, 1e-4]]))  # not PSD
+        forecast_volatility_from_returns(np.array([0.5, np.nan]), R)
+    with pytest.raises(RiskInputError):
+        forecast_volatility_from_returns(np.array([0.5, 0.5]), R[:20])  # only the seed
+    bad = R.copy()
+    bad[25, 1] = np.inf
+    with pytest.raises(RiskInputError):
+        forecast_volatility_from_returns(np.array([0.5, 0.5]), bad)
