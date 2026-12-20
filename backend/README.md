@@ -4,14 +4,31 @@ Pure Python risk engine plus a FastAPI API. Market data comes from Yahoo Finance
 
 ## Run
 
+Requires **Python 3.12 or newer** (the pinned numpy 2.5 needs it); CI and development use 3.13, recorded in `.python-version`.
+
+macOS / Linux:
+
 ```bash
 cd backend
-python3 -m venv .venv && . .venv/bin/activate
+python3.13 -m venv .venv && . .venv/bin/activate
 pip install -r requirements-dev.txt
 python -m pytest -q                      # one command runs all tests
 uvicorn app.main:app --reload            # http://127.0.0.1:8000/docs
 PRE_PROVIDER=fixture uvicorn app.main:app  # offline: demo fixture is the default source
 ```
+
+Windows (PowerShell) with [uv](https://docs.astral.sh/uv/), which downloads the right Python itself:
+
+```powershell
+cd backend
+uv venv --python 3.13 .venv
+uv pip install --python .venv -r requirements-dev.txt
+.\.venv\Scripts\python.exe -m pytest -q
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --reload
+$env:PRE_PROVIDER = "fixture"; .\.venv\Scripts\python.exe -m uvicorn app.main:app   # offline demo
+```
+
+`requirements-dev.txt` includes the runtime requirements (FastAPI, uvicorn, yfinance), so nothing else needs installing. If `uv pip install` reports that numpy needs Python >= 3.12, the venv was created with an older Python: delete `.venv` and recreate it with `--python 3.13`.
 
 Tests never touch the network: the yfinance adapter is exercised through a mocked fetcher.
 
