@@ -81,4 +81,22 @@ describe('buildRiskNetwork', () => {
     expect(one.links).toEqual([]);
     expect(one.groups).toEqual([]);
   });
+
+  it('keeps group and holding endpoints apart even when a ticker looks like a group id', () => {
+    const symbols = ['A', 'B', 'G1'];
+    const correlation = [
+      [1, 0.9, 0.1],
+      [0.9, 1, 0.1],
+      [0.1, 0.1, 1],
+    ];
+    const holdings = symbols.map((t) => ({
+      ticker: t, weight: 1 / 3, risk_contribution: 0.05, risk_contribution_fraction: 1 / 3, standalone_volatility: 0.2,
+    }));
+    const net2 = buildRiskNetwork({ symbols, correlation, block: { holdings }, threshold: 0 });
+    expect(net2.groups[0].id).toBe('G1');
+    expect(net2.ungrouped).toEqual(['G1']);
+    expect(net2.unitLinks).toEqual([
+      { source: { kind: 'group', id: 'G1' }, target: { kind: 'holding', id: 'G1' }, r: 0.1, shown: true },
+    ]);
+  });
 });

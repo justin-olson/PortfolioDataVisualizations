@@ -137,8 +137,9 @@ export function buildRiskNetwork({ symbols, correlation, block, threshold = CUT_
   // Summary lines between units (a group, or a holding not in a group): the
   // mean correlation over all cross pairs. Drawn when nothing is selected.
   const units = [
-    ...multi.map((g) => ({ id: g.id, idx: g.members.map((m) => symbols.indexOf(m)) })),
-    ...ungrouped.map((m) => ({ id: m, idx: [symbols.indexOf(m)] })),
+    // Typed endpoints: a ticker can never collide with a group id.
+    ...multi.map((g) => ({ id: { kind: 'group', id: g.id }, idx: g.members.map((m) => symbols.indexOf(m)) })),
+    ...ungrouped.map((m) => ({ id: { kind: 'holding', id: m }, idx: [symbols.indexOf(m)] })),
   ];
   const unitLinks = [];
   for (let a = 0; a < units.length; a += 1) {

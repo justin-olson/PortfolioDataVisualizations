@@ -710,6 +710,14 @@ thead th {
   fill: var(--series-risk);
 }
 
+/* Negative share: same length scale, drawn hollow like an offsetting holding. */
+.network .bar-risk.offsets {
+  fill: var(--surface-1);
+  stroke: var(--series-risk);
+  stroke-width: 1.5;
+  stroke-dasharray: 3 2;
+}
+
 .network .link-line {
   stroke-linecap: round;
 }

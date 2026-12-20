@@ -16,10 +16,12 @@ const DEFAULT_LINES = 0.3;
 const fmtR = (r) => (r === null || r === undefined ? 'n/a' : r.toFixed(2).replace('-', '\u2212'));
 const pct = (v) => formatPct(v, 1);
 
-function useWidth(ref) {
+// A callback ref, so measuring starts whenever the chart's wrapper mounts
+// (it is absent while a one-holding result is shown).
+function useWidth() {
+  const [el, setEl] = useState(null);
   const [w, setW] = useState(640);
   useEffect(() => {
-    const el = ref.current;
     if (!el) return undefined;
     const measure = () => setW(Math.max(280, Math.floor(el.clientWidth)));
     measure();
@@ -27,8 +29,8 @@ function useWidth(ref) {
     const ro = new ResizeObserver(measure);
     ro.observe(el);
     return () => ro.disconnect();
-  }, [ref]);
-  return w;
+  }, [el]);
+  return [setEl, w];
 }
 
 const HEAD_H = 48; // group name + capital/risk bars above each group
@@ -73,7 +75,9 @@ export function layout(net, width) {
         ]
       : []),
   ];
-  const barMax = Math.max(...raw.map((c) => Math.max(c.weight, c.share ?? 0)), 1e-9);
+  // One scale for capital and |risk share|, so shares above 100% or below 0
+  // keep their true length.
+  const barMax = Math.max(...raw.map((c) => Math.max(c.weight, Math.abs(c.share ?? 0))), 1e-9);
 
   const cells = raw.map((cell) => {
     const nodes = cell.members.map((id) => {
@@ -199,12 +203,11 @@ export default function RiskNetwork({ symbols, correlation, reason, block, selec
   const [hover, setHover] = useState(null);
   const [focusId, setFocusId] = useState(null);
   const [, setTick] = useState(0);
-  const wrapRef = useRef(null);
   const svgRef = useRef(null);
   const simRef = useRef(null);
   const dragRef = useRef(null);
   const nodeRefs = useRef({});
-  const width = useWidth(wrapRef);
+  const [wrapRef, width] = useWidth();
 
   const net = useMemo(
     () => buildRiskNetwork({ symbols, correlation, block, threshold }),
@@ -270,7 +273,7 @@ export default function RiskNetwork({ symbols, correlation, reason, block, selec
 
   const rings = net.groups.map((g) => ({ g, ...enclosure(g.members, pos) }));
   const ringOf = Object.fromEntries(rings.map((r) => [r.g.id, r]));
-  const unitCenter = (id) => ringOf[id] || pos[id];
+  const unitCenter = (u) => (u.kind === 'group' ? ringOf[u.id] : pos[u.id]);
   // Summary lines need groups side by side; when the groups stack in one
   // column (narrow screens) they would only cross each other.
   const sideBySide = new Set(cells.map((c) => c.y0)).size < cells.length;
@@ -299,6 +302,10 @@ export default function RiskNetwork({ symbols, correlation, reason, block, selec
     n.fx = Math.max(n.bx0, Math.min(n.bx1, x));
     n.fy = Math.max(n.by0, Math.min(n.by1, y));
     simRef.current?.alpha(0.3).restart();
+  }
+
+  function cancelDrag() {
+    dragRef.current = null;
   }
 
   function onPointerUp(id) {
@@ -431,7 +438,7 @@ export default function RiskNetwork({ symbols, correlation, reason, block, selec
               const b = unitCenter(l.target);
               return (
                 <line
-                  key={`${l.source}|${l.target}`}
+                  key={`${l.source.kind}:${l.source.id}|${l.target.kind}:${l.target.id}`}
                   className={`link-line ${l.r < 0 ? 'neg' : 'pos'}`}
                   x1={a.x}
                   y1={a.y}
@@ -477,6 +484,8 @@ export default function RiskNetwork({ symbols, correlation, reason, block, selec
                 aria-label={`${n.id}${g ? `, group ${g.label}` : ', not grouped'}: ${pct(d.share)} of risk, ${pct(d.weight)} of capital${d.negative ? ', offsets risk' : ''}${sel && sel !== n.id ? `, correlation with ${sel} ${fmtR(rTo[n.id])}` : ''}`}
                 onPointerDown={(e) => onPointerDown(e, n.id)}
                 onPointerUp={() => onPointerUp(n.id)}
+                onPointerCancel={cancelDrag}
+                onLostPointerCapture={cancelDrag}
                 onPointerEnter={(e) => e.pointerType === 'mouse' && setHover(n.id)}
                 onPointerLeave={() => setHover((h) => (h === n.id ? null : h))}
                 onFocus={() => {
@@ -514,7 +523,8 @@ export default function RiskNetwork({ symbols, correlation, reason, block, selec
             const x = c.cx - Math.min(c.w, Math.max(labelWidth(c.title, 7.2), HEAD_MIN_W)) / 2;
             const bx = x + 52;
             const wBar = c.weight * c.barScale;
-            const sBar = Math.max(0, c.share ?? 0) * c.barScale;
+            const sBar = Math.abs(c.share ?? 0) * c.barScale;
+            const offsets = (c.share ?? 0) < 0;
             return (
               <g key={`head-${c.id}`} className={`group-head ${c.group ? '' : 'none'}`} aria-hidden="true">
                 <text className="group-label" x={x} y={c.y0 + 12}>
@@ -531,10 +541,18 @@ export default function RiskNetwork({ symbols, correlation, reason, block, selec
                   Risk
                 </text>
                 {c.share !== null && (
-                  <rect className="bar-risk" x={bx} y={c.y0 + 33} width={Math.max(1, sBar)} height={7} rx={2} />
+                  <rect
+                    className={`bar-risk ${offsets ? 'offsets' : ''}`}
+                    x={bx}
+                    y={c.y0 + 33}
+                    width={Math.max(1, sBar)}
+                    height={7}
+                    rx={2}
+                  />
                 )}
                 <text className="bar-value" x={bx + sBar + 4} y={c.y0 + 40}>
                   {c.share === null ? formatPp(c.contribution) : pct(c.share)}
+                  {offsets ? ' (offsets)' : ''}
                 </text>
               </g>
             );
