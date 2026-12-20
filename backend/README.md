@@ -1,6 +1,6 @@
-# Portfolio Risk Explorer: backend (milestone 1)
+# Portfolio Risk Explorer: backend
 
-Pure Python risk engine plus a minimal FastAPI API, running on a **labeled synthetic fixture** (no market data yet; the yfinance adapter is milestone 2). See `docs/portfolio-risk-explorer-spec.md` §4, §5 and Appendix A.
+Pure Python risk engine plus a FastAPI API. Market data comes from Yahoo Finance through `yfinance` (milestone 2); a **labeled synthetic fixture** is available for offline demos and tests. See `docs/portfolio-risk-explorer-spec.md` §4, §5 and Appendix A.
 
 ## Run
 
@@ -10,7 +10,10 @@ python3 -m venv .venv && . .venv/bin/activate
 pip install -r requirements-dev.txt
 python -m pytest -q                      # one command runs all tests
 uvicorn app.main:app --reload            # http://127.0.0.1:8000/docs
+PRE_PROVIDER=fixture uvicorn app.main:app  # offline: demo fixture is the default source
 ```
+
+Tests never touch the network: the yfinance adapter is exercised through a mocked fetcher.
 
 Example request:
 
@@ -25,7 +28,32 @@ curl -s localhost:8000/api/portfolio/analyze -H 'Content-Type: application/json'
 }'
 ```
 
-CORS origins come from `PRE_CORS_ORIGINS` (comma-separated, default `http://localhost:3000`).
+Any request can set `"source": "demo"` to use the fixture regardless of the default.
+
+Symbol lookup applies the same rules as the analysis to a single ticker:
+
+```bash
+curl -s 'localhost:8000/api/securities/lookup?symbol=SPY'
+```
+
+Environment:
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `PRE_PROVIDER` | `yfinance` | `fixture` makes the demo fixture the default source |
+| `PRE_CACHE_DIR` | `backend/.cache/prices` | Local price cache (git-ignored; never commit it) |
+| `PRE_CACHE_TTL_HOURS` | `12` | Cache lifetime, to pick up adjustment revisions |
+| `PRE_CORS_ORIGINS` | `http://localhost:5173,http://127.0.0.1:5173` | Only needed if the UI is not served through the Vite proxy |
+
+## Market data (yfinance)
+
+Personal-use adapter; review Yahoo's terms before any redistribution or hosting. Raw prices and portfolios are never committed.
+
+- Adjusted closes are requested explicitly (`auto_adjust=True`, `repair=False`, `keepna=True`) and the convention is echoed in every response as `data.adjustment`.
+- Instruments must report USD, type `EQUITY` or `ETF`, and not trade over the counter; anything else is `unsupported_currency` / `unsupported_instrument`.
+- Unknown symbols are `unknown_symbol`. Each request is retried up to 3 times with backoff and a 10 s timeout; persistent rate limiting returns HTTP 429 `rate_limited`, other upstream failures HTTP 503 `upstream_error`. No partial result is fabricated.
+- At most 4 upstream requests run at once, across all API requests.
+- Cache: keyed by symbol and the exact window ending at the last completed session, so a new session always refetches. A series is only cached once it has a close for that session and was fetched at or after 6 PM ET that day (so a preliminary close is not kept), and it expires after `PRE_CACHE_TTL_HOURS`. Failures are never cached. Responses report `data.retrieved_at` (oldest fetch time) and `data.cache_hits`.
 
 ## Layout
 
@@ -35,9 +63,10 @@ CORS origins come from `PRE_CORS_ORIGINS` (comma-separated, default `http://loca
 | `app/calendar.py` | NYSE full-day closure rules + known special closures; "last completed session" = 4:30 PM ET cutoff. |
 | `app/data_policy.py` | §5: 252-return window + anchor, missing-close handling, complete-case alignment, ≥240 coverage, per-symbol structured issues. |
 | `app/portfolio.py` | Input validation: 1–20 distinct tickers, finite non-negative weights, sum within 0.0001 of 1. Never normalizes. |
-| `app/providers.py` | Provider interface + deterministic synthetic fixture (`DEMO-*` symbols). |
+| `app/providers.py` | Provider interface, instrument scope check, deterministic synthetic fixture (`DEMO-*` symbols). |
+| `app/yahoo.py` | yfinance adapter: retries, timeouts, bounded concurrency, local cache. |
 | `app/analysis.py` | Wires it together: one annualized covariance drives baseline, scenario, attribution and correlation. |
-| `app/main.py` | `GET /api/health`, `POST /api/portfolio/analyze`. |
+| `app/main.py` | `GET /api/health`, `GET /api/securities/lookup`, `POST /api/portfolio/analyze`. |
 
 ## Fixture symbols
 

@@ -21,7 +21,9 @@ from . import calendar as cal
 class SecurityInfo:
     symbol: str
     name: str
-    currency: str
+    currency: str | None
+    instrument_type: str | None = "EQUITY"
+    exchange: str | None = None
 
 
 @dataclass(frozen=True)
@@ -29,6 +31,49 @@ class PriceBatch:
     adjusted_closes: Mapping[str, pd.Series]
     info: Mapping[str, SecurityInfo]
     adjustment: str  # recorded adjustment convention
+    retrieved_at: str | None = None  # ISO time the oldest price set was fetched
+    cache_hits: int = 0
+
+
+SUPPORTED_INSTRUMENT_TYPES = frozenset({"EQUITY", "ETF"})
+# Yahoo exchange codes for over-the-counter venues: not "US-listed".
+_TYPE_NAMES = {"MUTUALFUND": "mutual fund", "CRYPTOCURRENCY": "cryptocurrency", "INDEX": "market index",
+               "CURRENCY": "currency pair", "FUTURE": "futures contract", "OPTION": "option"}
+OTC_EXCHANGES = frozenset({"PNK", "OTC", "OQB", "OQX", "OEM", "OBB", "OGM"})
+
+
+def instrument_issue(info: SecurityInfo) -> tuple[str, str] | None:
+    """(code, reason) if the instrument is out of scope, else None."""
+    if info.currency is None:
+        return ("unsupported_currency",
+                f"The provider did not report a trading currency for {info.symbol}, so it "
+                "cannot be confirmed as USD.")
+    if info.currency != "USD":
+        return ("unsupported_currency",
+                f"{info.symbol} is priced in {info.currency}; only USD instruments are supported.")
+    if info.instrument_type is not None and info.instrument_type not in SUPPORTED_INSTRUMENT_TYPES:
+        return ("unsupported_instrument",
+                f"{info.symbol} is a {_TYPE_NAMES.get(info.instrument_type, info.instrument_type.lower())}; "
+                "only US-listed stocks and ETFs are supported.")
+    if info.exchange is not None and info.exchange in OTC_EXCHANGES:
+        return ("unsupported_instrument",
+                f"{info.symbol} trades over the counter ({info.exchange}); only exchange-listed "
+                "US stocks and ETFs are supported.")
+    return None
+
+
+class ProviderUnavailableError(Exception):
+    """The provider could not answer (rate limit, network, upstream outage).
+
+    Distinct from a data-policy failure: the data may be fine, we just could
+    not get it. ``code`` is ``rate_limited`` or ``upstream_error``.
+    """
+
+    def __init__(self, code: str, message: str, symbols: list[str]):
+        self.code = code
+        self.message = message
+        self.symbols = symbols
+        super().__init__(message)
 
 
 class PriceProvider(Protocol):
