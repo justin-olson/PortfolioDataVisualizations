@@ -105,6 +105,7 @@ Switch to tab 2, where this portfolio is already analyzed:
 
 - **Good answer:** COIN, MSTR, IBIT and HOOD move together and carry about half of the risk (49%) on 13% of the capital. Naming one or two of them, or VTI (the largest single contributor, 15%), is ◐ or ✗.
 - **Record:** the time to answer, and which section they looked at first and which one they answered from (risk table, correlated groups, or heatmap). This is the spec's test of the groups view: it earns its place if it is how people find the group, or find it faster.
+- **Watch:** whether they click a holding in the groups picture. Clicking one re-sizes every circle to its correlation with that holding (crimson circles, hollow blue for negative), so circle size stops meaning risk until the selection is cleared. Note whether they use it to check the group, and whether the change of meaning confuses them.
 - **Probe after:** "How would you have found that without the groups picture?" Then: "Was the picture useful, confusing, or neither?"
 
 ## Debrief (about 10 minutes)

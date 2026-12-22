@@ -15,6 +15,8 @@
   --warn-border: #f2a600;
   --demo-bg: #ede9fb;
   --link-neg: #1757ac;
+  --corr-pos: #b83a5e; /* network sized by correlation: moves with the selection */
+  --corr-pos-ink: #ffffff;
   color-scheme: light dark;
 }
 
@@ -36,6 +38,8 @@
     --warn-border: #d28e05;
     --demo-bg: #2a2546;
     --link-neg: #519ced;
+    --corr-pos: #e06aa8;
+    --corr-pos-ink: #191919;
   }
 }
 
@@ -894,6 +898,39 @@ thead th {
   stroke-dasharray: 3 2;
 }
 
+/* Sized by correlation with the selected holding. Positive is filled in its
+   own hue (not the risk orange, so the change of meaning is visible); negative
+   is hollow and dashed in the negative-line blue. */
+.net-node.cpos .mark {
+  fill: var(--corr-pos);
+}
+
+.net-node.cneg .mark {
+  fill: var(--surface-1);
+  stroke: var(--link-neg);
+  stroke-width: 2;
+  stroke-dasharray: 3 2;
+}
+
+.net-node.cna .mark {
+  fill: var(--surface-1);
+  stroke: var(--text-secondary);
+  stroke-width: 1.5;
+  stroke-dasharray: 1 2;
+}
+
+.net-node .mark {
+  transition:
+    fill 250ms ease,
+    stroke 250ms ease;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .net-node .mark {
+    transition: none;
+  }
+}
+
 .net-node.selected .mark {
   stroke: var(--text-primary);
   stroke-width: 2.5;
@@ -932,6 +969,23 @@ thead th {
 }
 
 .net-node.dim .node-label.inside {
+  fill: var(--text-primary);
+}
+
+/* Labels inside a filled correlation circle use its ink; inside a hollow
+   circle they sit on the surface, so they use the text color. */
+.net-node.cpos:not(.dim) .node-label.inside,
+.net-node.cpos:not(.dim) .link-value.inside {
+  fill: var(--corr-pos-ink);
+}
+
+.net-node.dim .link-value.inside,
+.net-node.neg .node-label.inside,
+.net-node.neg .link-value.inside,
+.net-node.cneg .node-label.inside,
+.net-node.cneg .link-value.inside,
+.net-node.cna .node-label.inside,
+.net-node.cna .link-value.inside {
   fill: var(--text-primary);
 }
 
