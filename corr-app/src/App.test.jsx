@@ -206,7 +206,8 @@ describe('App', () => {
     const node = within(net).getByRole('button', { name: /^DEMO-BOND, not grouped:/ });
     fireEvent.keyDown(node, { key: 'Enter' });
     expect(node).toHaveAttribute('aria-pressed', 'true');
-    expect(within(net).getByText(/Numbers show each holding/)).toBeInTheDocument();
+    expect(within(net).getByText(/Circle area now shows each holding's correlation with/)).toBeInTheDocument();
+    expect(within(net).getByText(/Moves with DEMO-BOND/)).toBeInTheDocument();
     // The heatmap follows the same selection.
     expect(screen.getAllByRole('button', { name: 'Clear selection' })).toHaveLength(2);
     const r = fixtures.analyze.correlation[3][0].toFixed(2).replace('-', '\u2212');

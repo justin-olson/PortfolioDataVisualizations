@@ -1,17 +1,32 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { forceCollide, forceSimulation, forceX, forceY, packEnclose } from 'd3';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { easeCubicInOut, forceCollide, forceSimulation, forceX, forceY, packEnclose } from 'd3';
 import { buildRiskNetwork, CUT_CORRELATION, CUT_DISTANCE } from '../network.js';
 import { formatPct, formatPp } from '../weights.js';
 
 // Risk-group map: the original D3 force network (drag to move a holding,
-// select one to see its correlations), now fed by the analyze response.
-//   node area   = |risk contribution| (filled adds risk, hollow offsets it)
+// select one to re-size every circle to its correlation with it), now fed by
+// the analyze response.
+//   node area   = |risk contribution| (filled adds risk, hollow offsets it);
+//                 with a holding selected, |correlation| with that holding
+//                 (filled moves with it, hollow moves against it)
 //   enclosure   = a group from average-linkage clustering on correlation
 //   bars        = the group's share of capital vs share of risk
 //   lines       = signed correlation at or above a display threshold
 // Positions are arranged for readability only; distance is not a measure.
 
 const MIN_R = 3; // so a near-zero contributor stays visible and selectable
+const TWEEN_MS = 550;
+
+// Animate only where the browser can, and never against a reduced-motion
+// preference (with it, circles move straight to their new place and size).
+function canAnimate() {
+  return (
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    typeof window.requestAnimationFrame === 'function' &&
+    !window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  );
+}
 const DEFAULT_LINES = 0.3;
 const fmtR = (r) => (r === null || r === undefined ? 'n/a' : r.toFixed(2).replace('-', '\u2212'));
 const pct = (v) => formatPct(v, 1);
@@ -33,6 +48,18 @@ function useWidth() {
   return [setEl, w];
 }
 
+// With a holding selected, every other holding shows its correlation value:
+// inside the circle under the name when the circle is large enough, else on
+// a line below the circle (under the name, if that is outside too).
+const TWO_LINE_R = 24;
+const showsValue = (id, focus) => Boolean(focus && id !== focus.id);
+// Height of text drawn under a circle of radius r, in px (0 = none).
+function textBelow(id, r, inside, focus) {
+  const value = showsValue(id, focus);
+  if (inside) return value && r < TWO_LINE_R ? 14 : 0;
+  return value ? 28 : 16;
+}
+
 const HEAD_H = 48; // group name + capital/risk bars above each group
 const GAP = 22;
 const BAR_MAX = 90;
@@ -44,12 +71,24 @@ const labelWidth = (text, px = 6.6) => text.length * px;
 // cluster. Cells are then placed in rows, largest share of risk first.
 // Circle radius uses one scale for the whole chart, so area is comparable
 // across groups. A holding's footprint includes its label.
-export function layout(net, width) {
+//
+// `focus` ({ id, rho }) switches the sizing from risk contribution to
+// correlation with holding `id`: area is proportional to |rho|, so the
+// selected holding (rho = 1 with itself) is drawn at full size as the
+// reference. A pair with no correlation is drawn at the minimum size.
+export function layout(net, width, focus = null) {
   const byId = Object.fromEntries(net.nodes.map((n) => [n.id, n]));
   const sum = (ids, f) => ids.reduce((a, id) => a + f(byId[id]), 0);
   const maxAbs = Math.max(...net.nodes.map((n) => Math.abs(n.contribution)), 1e-12);
   const rMax = Math.max(22, Math.min(46, width / 11));
-  const radius = (id) => Math.max(MIN_R, rMax * Math.sqrt(Math.abs(byId[id].contribution) / maxAbs));
+  const radius = focus
+    ? (id) => {
+        if (id === focus.id) return rMax;
+        const rho = focus.rho[id];
+        if (rho === null || rho === undefined || !Number.isFinite(rho)) return MIN_R;
+        return Math.max(MIN_R, rMax * Math.sqrt(Math.min(1, Math.abs(rho))));
+      }
+    : (id) => Math.max(MIN_R, rMax * Math.sqrt(Math.abs(byId[id].contribution) / maxAbs));
 
   const raw = [
     ...net.groups.map((g) => ({
@@ -83,8 +122,11 @@ export function layout(net, width) {
     const nodes = cell.members.map((id) => {
       const r = radius(id);
       const inside = r >= 17 && labelWidth(id, 6.6) < r * 2 - 4;
-      const foot = inside ? r + 2 : Math.max(r + 15, labelWidth(id, 6.2) / 2 + 3);
-      return { id, r, inside, foot };
+      // Text drawn under the circle: the name when it does not fit inside,
+      // and, sized by correlation, the value too unless it fits inside.
+      const below = textBelow(id, r, inside, focus);
+      const foot = below === 0 ? r + 2 : Math.max(r + below - 1, labelWidth(id, 6.2) / 2 + 3);
+      return { id, r, inside, foot, below };
     });
     const headW = Math.min(width, Math.max(labelWidth(cell.title, 7.2), HEAD_MIN_W));
     let w;
@@ -120,14 +162,14 @@ export function layout(net, width) {
         }
         placed.push({ d, x: x + d.foot, y });
         x += span + 14;
-        rowH = Math.max(rowH, d.inside ? 2 * d.foot : 2 * d.r + 16);
+        rowH = Math.max(rowH, d.below === 0 ? 2 * d.foot : 2 * d.r + d.below);
       }
       const used = Math.max(...placed.map((p) => p.x + p.d.foot));
       w = Math.max(headW, used);
       h = y + rowH + 6;
       for (const p of placed) {
         p.d.dx = p.x - used / 2;
-        p.d.dy = p.y + (p.d.inside ? p.d.foot : p.d.r + 2);
+        p.d.dy = p.y + (p.d.below === 0 ? p.d.foot : p.d.r + 2);
       }
     }
     return { ...cell, nodes, w, h: HEAD_H + h, bodyH: h };
@@ -168,6 +210,7 @@ export function layout(net, width) {
           r: d.r,
           inside: d.inside,
           foot: d.foot,
+          below: d.below,
           x: hx,
           y: hy,
           homeX: hx,
@@ -186,13 +229,24 @@ export function layout(net, width) {
   return { nodes, cells, height: Math.max(120, y - GAP + 4) };
 }
 
-function enclosure(members, pos) {
-  // Tight ring around the circles and any labels drawn below them.
+// While a change of sizing animates, circles are drawn at an in-between
+// radius (rd) and keep their old label placement until halfway (insideD).
+const drawnR = (n) => n.rd ?? n.r;
+const drawnInside = (n) => n.insideD ?? n.inside;
+
+function enclosure(members, pos, focus) {
+  // Tight ring around the circles and any text drawn below them.
   const circles = [];
   for (const m of members) {
     const p = pos[m];
-    circles.push({ x: p.x, y: p.y, r: p.r + 5 });
-    if (!p.inside) circles.push({ x: p.x, y: p.y + p.r + 8, r: labelWidth(m, 6.2) / 2 + 2 });
+    const r = drawnR(p);
+    const inside = drawnInside(p);
+    circles.push({ x: p.x, y: p.y, r: r + 5 });
+    const below = textBelow(m, r, inside, focus);
+    if (below > 0) {
+      const w = Math.max(inside ? 0 : labelWidth(m, 6.2), showsValue(m, focus) ? 34 : 0);
+      circles.push({ x: p.x, y: p.y + r + below / 2, r: Math.max(w / 2 + 2, below > 16 ? below / 2 + 2 : 0) });
+    }
   }
   const c = packEnclose(circles);
   return { x: c.x, y: c.y, r: c.r + 3 };
@@ -213,15 +267,106 @@ export default function RiskNetwork({ symbols, correlation, reason, block, selec
     () => buildRiskNetwork({ symbols, correlation, block, threshold }),
     [symbols, correlation, block, threshold],
   );
+  // With a holding selected, circles are sized by correlation with it.
+  const sizeById = selected && correlation && symbols.includes(selected) ? selected : null;
+  const focus = useMemo(() => {
+    if (!sizeById) return null;
+    const i = symbols.indexOf(sizeById);
+    return { id: sizeById, rho: Object.fromEntries(symbols.map((s, j) => [s, correlation[i][j]])) };
+  }, [sizeById, symbols, correlation]);
   // Layout depends on groups and sizes only, never on the line threshold.
   const layoutKey = JSON.stringify([
     net.groups.map((g) => [g.members, g.share, g.weight]),
     net.ungrouped,
     net.nodes.map((n) => n.contribution),
+    focus ? [focus.id, symbols.map((s) => focus.rho[s])] : null,
     width,
   ]);
-  const { nodes, cells, height } = useMemo(() => layout(net, width), // eslint-disable-line react-hooks/exhaustive-deps
+  const { nodes, cells, height } = useMemo(() => layout(net, width, focus), // eslint-disable-line react-hooks/exhaustive-deps
     [layoutKey]);
+
+  // When the layout changes (a holding is selected or cleared, the data or
+  // the width changes), move every circle from where it is drawn now to its
+  // new place and size, instead of jumping. Group headings slide with them.
+  const prevRef = useRef(null);
+  const tweenRef = useRef(null);
+  const [drawnHeight, setDrawnHeight] = useState(null);
+  useLayoutEffect(() => {
+    const prev = prevRef.current;
+    if (prev && prev.nodes === nodes) {
+      // The same layout again (a StrictMode re-run): never leave a cancelled
+      // animation frozen halfway, jump to the end instead.
+      tweenRef.current?.();
+      return undefined;
+    }
+    for (const n of nodes) {
+      n.rd = n.r;
+      n.insideD = n.inside;
+    }
+    for (const c of cells) {
+      c.ox = 0;
+      c.oy = 0;
+    }
+    const state = { nodes, cells, height, drawnH: height };
+    prevRef.current = state;
+    tweenRef.current = null;
+    const fromNode = new Map(prev ? prev.nodes.map((n) => [n.id, n]) : []);
+    const fromCell = new Map(prev ? prev.cells.map((c) => [c.id, c]) : []);
+    const starts = nodes.map((n) => {
+      const p = fromNode.get(n.id);
+      return p ? { x: p.x, y: p.y, r: drawnR(p), inside: drawnInside(p) } : null;
+    });
+    if (!prev || !canAnimate() || !starts.some(Boolean)) {
+      setDrawnHeight(null);
+      return undefined;
+    }
+    const cellStarts = cells.map((c) => {
+      const p = fromCell.get(c.id);
+      return p ? { dx: p.x0 + (p.ox ?? 0) - c.x0, dy: p.y0 + (p.oy ?? 0) - c.y0 } : null;
+    });
+    const h0 = prev.drawnH;
+    let raf = 0;
+    let t0 = null;
+    const apply = (e) => {
+      nodes.forEach((n, k) => {
+        const s = starts[k];
+        if (!s) return;
+        n.x = s.x + (n.homeX - s.x) * e;
+        n.y = s.y + (n.homeY - s.y) * e;
+        n.rd = s.r + (n.r - s.r) * e;
+        n.insideD = e < 0.5 ? s.inside : n.inside;
+      });
+      cells.forEach((c, k) => {
+        const s = cellStarts[k];
+        if (!s) return;
+        c.ox = s.dx * (1 - e);
+        c.oy = s.dy * (1 - e);
+      });
+      // Never clip a circle on its way out: keep the taller height until done.
+      state.drawnH = e < 1 ? Math.max(h0, height) : height;
+      setDrawnHeight(e < 1 ? state.drawnH : null);
+      setTick((t) => t + 1);
+    };
+    const finish = () => {
+      cancelAnimationFrame(raf);
+      if (tweenRef.current === finish) tweenRef.current = null;
+      apply(1);
+    };
+    const step = (now) => {
+      if (t0 === null) t0 = now;
+      const t = Math.min(1, (now - t0) / TWEEN_MS);
+      if (t < 1) {
+        apply(easeCubicInOut(t));
+        raf = requestAnimationFrame(step);
+      } else {
+        finish();
+      }
+    };
+    apply(0); // first paint shows the old picture, then it moves
+    raf = requestAnimationFrame(step);
+    tweenRef.current = finish;
+    return () => cancelAnimationFrame(raf);
+  }, [nodes, cells, height]);
 
   useEffect(() => {
     const sim = forceSimulation(nodes)
@@ -260,6 +405,7 @@ export default function RiskNetwork({ symbols, correlation, reason, block, selec
   const order = nodes.map((n) => n.id);
   const tabId = focusId && pos[focusId] ? focusId : sel || order[0];
   const pinned = nodes.some((n) => n.fx != null);
+  const H = drawnHeight ?? height;
 
   const rTo = {};
   if (sel) {
@@ -268,10 +414,19 @@ export default function RiskNetwork({ symbols, correlation, reason, block, selec
       if (j !== i) rTo[s2] = correlation[i][j];
     });
   }
+  // Circle style. Sized by risk: filled adds risk, hollow offsets it. Sized
+  // by correlation: filled moves with the selection, hollow moves against it.
+  const markClass = (id) => {
+    if (!focus) return info[id].negative ? 'neg' : '';
+    if (id === focus.id) return 'cpos';
+    const rho = focus.rho[id];
+    if (rho === null || rho === undefined || !Number.isFinite(rho)) return 'cna';
+    return rho < 0 ? 'cneg' : 'cpos';
+  };
   const selLinks = sel ? net.links.filter((l) => l.shown && (l.source === sel || l.target === sel)) : [];
   const linked = new Set(selLinks.flatMap((l) => [l.source, l.target]));
 
-  const rings = net.groups.map((g) => ({ g, ...enclosure(g.members, pos) }));
+  const rings = net.groups.map((g) => ({ g, ...enclosure(g.members, pos, focus) }));
   const ringOf = Object.fromEntries(rings.map((r) => [r.g.id, r]));
   const unitCenter = (u) => (u.kind === 'group' ? ringOf[u.id] : pos[u.id]);
   // Summary lines need groups side by side; when the groups stack in one
@@ -282,7 +437,7 @@ export default function RiskNetwork({ symbols, correlation, reason, block, selec
 
   function svgPoint(e) {
     const rect = svgRef.current.getBoundingClientRect();
-    return [((e.clientX - rect.left) * width) / rect.width, ((e.clientY - rect.top) * height) / rect.height];
+    return [((e.clientX - rect.left) * width) / rect.width, ((e.clientY - rect.top) * H) / rect.height];
   }
 
   function onPointerDown(e, id) {
@@ -297,6 +452,7 @@ export default function RiskNetwork({ symbols, correlation, reason, block, selec
     if (!d) return;
     const [x, y] = svgPoint(e);
     if (!d.moved && Math.hypot(x - d.x0, y - d.y0) < 4) return;
+    if (!d.moved) tweenRef.current?.(); // a drag starts from the final layout
     d.moved = true;
     const n = pos[d.id];
     n.fx = Math.max(n.bx0, Math.min(n.bx1, x));
@@ -315,6 +471,7 @@ export default function RiskNetwork({ symbols, correlation, reason, block, selec
   }
 
   function resetLayout() {
+    tweenRef.current?.();
     for (const n of nodes) {
       n.fx = null;
       n.fy = null;
@@ -368,7 +525,8 @@ export default function RiskNetwork({ symbols, correlation, reason, block, selec
       {net.groups.length > 0 ? (
         <p className="hint">
           Holdings whose returns moved together are enclosed in a group. The bars compare each group's share of
-          capital with its share of risk. Circle area is each holding's contribution to volatility.
+          capital with its share of risk. Circle area is each holding's contribution to volatility; select a holding
+          and the circles re-size to show their correlation with it instead.
         </p>
       ) : (
         <p className="hint">
@@ -397,7 +555,8 @@ export default function RiskNetwork({ symbols, correlation, reason, block, selec
         {sel ? (
           <>
             <span>
-              Numbers show each holding's correlation with <strong>{sel}</strong>.
+              Circle area now shows each holding's correlation with <strong>{sel}</strong>, with the value under
+              each name; {sel} is drawn at full size (a correlation of 1) for reference.
             </span>
             <button type="button" className="link" onClick={() => onSelect(null)}>
               Clear selection
@@ -405,8 +564,8 @@ export default function RiskNetwork({ symbols, correlation, reason, block, selec
           </>
         ) : (
           <span className="hint">
-            {showUnitLines ? 'Lines show the average correlation between groups. ' : ''}Select a holding to see its
-            correlation with every other holding; drag to move it.
+            {showUnitLines ? 'Lines show the average correlation between groups. ' : ''}Select a holding to re-size
+            every circle by its correlation with that holding; drag to move it.
           </span>
         )}
       </div>
@@ -416,8 +575,8 @@ export default function RiskNetwork({ symbols, correlation, reason, block, selec
           ref={svgRef}
           className="network"
           width={width}
-          height={height}
-          viewBox={`0 0 ${width} ${height}`}
+          height={H}
+          viewBox={`0 0 ${width} ${H}`}
           role="group"
           aria-label="Holdings grouped by correlation. Use arrow keys to move between holdings and Enter to select."
           onPointerMove={onPointerMove}
@@ -466,8 +625,9 @@ export default function RiskNetwork({ symbols, correlation, reason, block, selec
           </g>
           {nodes.map((n) => {
             const d = info[n.id];
-            const { inside } = n;
-            const twoLine = Boolean(sel && sel !== n.id && inside && n.r >= 24);
+            const inside = drawnInside(n);
+            const r = drawnR(n);
+            const twoLine = Boolean(sel && sel !== n.id && inside && r >= TWO_LINE_R);
             const dim = sel && sel !== n.id && !linked.has(n.id);
             const g = groupOf[n.id];
             return (
@@ -476,7 +636,7 @@ export default function RiskNetwork({ symbols, correlation, reason, block, selec
                 ref={(el) => {
                   nodeRefs.current[n.id] = el;
                 }}
-                className={`net-node ${d.negative ? 'neg' : ''} ${sel === n.id ? 'selected' : ''} ${dim ? 'dim' : ''}`}
+                className={`net-node ${markClass(n.id)} ${sel === n.id ? 'selected' : ''} ${dim ? 'dim' : ''}`}
                 transform={`translate(${n.x},${n.y})`}
                 role="button"
                 tabIndex={tabId === n.id ? 0 : -1}
@@ -495,12 +655,12 @@ export default function RiskNetwork({ symbols, correlation, reason, block, selec
                 onBlur={() => setHover((h) => (h === n.id ? null : h))}
                 onKeyDown={(e) => onNodeKey(e, n.id)}
               >
-                <circle className="hit" r={Math.max(n.r, 16)} />
-                <circle className="focus-ring" r={Math.max(n.r, 10) + 4} />
-                <circle className="mark" r={n.r} />
+                <circle className="hit" r={Math.max(r, 16)} />
+                <circle className="focus-ring" r={Math.max(r, 10) + 4} />
+                <circle className="mark" r={r} />
                 <text
                   className={`node-label ${inside ? 'inside' : ''}`}
-                  y={twoLine ? -7 : inside ? 0 : n.r + 11}
+                  y={twoLine ? -7 : inside ? 0 : r + 11}
                   textAnchor="middle"
                   dominantBaseline={inside ? 'central' : 'auto'}
                 >
@@ -509,7 +669,7 @@ export default function RiskNetwork({ symbols, correlation, reason, block, selec
                 {sel && sel !== n.id && rTo[n.id] !== undefined && (
                   <text
                     className={`link-value ${twoLine ? 'inside' : ''}`}
-                    y={twoLine ? 8 : inside ? n.r + 11 : n.r + 23}
+                    y={twoLine ? 8 : inside ? r + 11 : r + 23}
                     textAnchor="middle"
                     dominantBaseline={twoLine ? 'central' : 'auto'}
                   >
@@ -526,7 +686,12 @@ export default function RiskNetwork({ symbols, correlation, reason, block, selec
             const sBar = Math.abs(c.share ?? 0) * c.barScale;
             const offsets = (c.share ?? 0) < 0;
             return (
-              <g key={`head-${c.id}`} className={`group-head ${c.group ? '' : 'none'}`} aria-hidden="true">
+              <g
+                key={`head-${c.id}`}
+                className={`group-head ${c.group ? '' : 'none'}`}
+                transform={c.ox || c.oy ? `translate(${c.ox},${c.oy})` : undefined}
+                aria-hidden="true"
+              >
                 <text className="group-label" x={x} y={c.y0 + 12}>
                   {c.title}
                 </text>
@@ -567,6 +732,7 @@ export default function RiskNetwork({ symbols, correlation, reason, block, selec
             {groupOf[detailId] ? ` · group ${groupOf[detailId].label}` : ' · not grouped'} · {pct(detail.share)} of
             risk ({formatPp(detail.contribution)}) · {pct(detail.weight)} of capital · standalone volatility{' '}
             {pct(detail.standalone)}
+            {sel && detailId !== sel ? ` · correlation with ${sel} ${fmtR(rTo[detailId])}` : ''}
           </>
         ) : (
           <span className="hint">Hover over or focus a holding for its figures.</span>
@@ -574,22 +740,45 @@ export default function RiskNetwork({ symbols, correlation, reason, block, selec
       </p>
 
       <div className="net-legend" aria-hidden="true">
-        <span>
-          <svg width="14" height="14" className="network">
-            <g className="net-node">
-              <circle className="mark" cx="7" cy="7" r="6" />
-            </g>
-          </svg>{' '}
-          Adds risk (area = contribution)
-        </span>
-        <span>
-          <svg width="14" height="14" className="network">
-            <g className="net-node neg">
-              <circle className="mark" cx="7" cy="7" r="5.5" />
-            </g>
-          </svg>{' '}
-          Offsets risk (negative contribution)
-        </span>
+        {sel ? (
+          <>
+            <span>
+              <svg width="14" height="14" className="network">
+                <g className="net-node cpos">
+                  <circle className="mark" cx="7" cy="7" r="6" />
+                </g>
+              </svg>{' '}
+              Moves with {sel} (area = correlation)
+            </span>
+            <span>
+              <svg width="14" height="14" className="network">
+                <g className="net-node cneg">
+                  <circle className="mark" cx="7" cy="7" r="5.5" />
+                </g>
+              </svg>{' '}
+              Moves against {sel} (negative correlation)
+            </span>
+          </>
+        ) : (
+          <>
+            <span>
+              <svg width="14" height="14" className="network">
+                <g className="net-node">
+                  <circle className="mark" cx="7" cy="7" r="6" />
+                </g>
+              </svg>{' '}
+              Adds risk (area = contribution)
+            </span>
+            <span>
+              <svg width="14" height="14" className="network">
+                <g className="net-node neg">
+                  <circle className="mark" cx="7" cy="7" r="5.5" />
+                </g>
+              </svg>{' '}
+              Offsets risk (negative contribution)
+            </span>
+          </>
+        )}
         <span>
           <svg width="22" height="10" className="network">
             <line className="link-line pos" x1="1" y1="5" x2="21" y2="5" strokeWidth="2" />
