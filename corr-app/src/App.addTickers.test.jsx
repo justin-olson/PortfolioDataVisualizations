@@ -103,6 +103,8 @@ async function addTicker(sym = GOLD) {
 }
 
 const scenarioCalls = () => calls.filter((c) => c.body?.scenario);
+// Requests that include the added ticker (the debounced request after the analysis does not).
+const goldCalls = () => scenarioCalls().filter((c) => c.body.scenario.holdings.some((h) => h.ticker === GOLD));
 const lookupCalls = () => calls.filter((c) => c.url.startsWith('/api/securities/lookup'));
 const T = { timeout: 3000 };
 
@@ -119,8 +121,8 @@ describe('adding and removing tickers in the what-if', () => {
     const row = within(input.closest('tr'));
     expect(row.getByText('added')).toBeInTheDocument();
     expect(row.getAllByText(/–/).length).toBeGreaterThan(0);
-    await waitFor(() => expect(scenarioCalls().length).toBeGreaterThan(0), T);
-    const req = scenarioCalls().at(-1).body;
+    await waitFor(() => expect(goldCalls().length).toBeGreaterThan(0), T);
+    const req = goldCalls().at(-1).body;
     expect(req.scenario.holdings.at(-1)).toEqual({ ticker: GOLD, weight: 0 });
     expect(req.scenario.holdings).toHaveLength(fixtures.analyze.symbols.length + 1);
     // The baseline request is unchanged: added tickers are scenario-only.
@@ -317,7 +319,7 @@ describe('disclosure and estimate mixing with added tickers', () => {
     await analyze();
     await addTicker();
     await screen.findByRole('alert', {}, T);
-    expect(currentVolCell()).toHaveTextContent('—');
+    expect(currentVolCell()).toHaveTextContent('–');
     expect(currentVolCell()).not.toHaveTextContent('…');
     expect(screen.queryByText('Current needs a valid scenario.')).not.toBeInTheDocument();
   });
@@ -327,16 +329,17 @@ describe('disclosure and estimate mixing with added tickers', () => {
     fireEvent.change(screen.getByLabelText('Scenario weight for DEMO-TECHA (%)'), { target: { value: '15' } });
     await addTicker();
     await screen.findByLabelText(`Scenario weight for ${GOLD} (%)`);
-    expect(currentVolCell()).toHaveTextContent('—');
+    expect(currentVolCell()).toHaveTextContent('–');
     expect(screen.getByText('Current needs a valid scenario.')).toBeInTheDocument();
-    expect(scenarioCalls().filter((c) => c.body.scenario.holdings.some((h) => h.ticker === GOLD))).toHaveLength(0);
+    expect(goldCalls()).toHaveLength(0);
   });
 
   it('keeps the last baseline, contributions and note while weights are being recomputed', async () => {
     const first = withAdded({ volShift: 0.02 });
     let release;
     let n = 0;
-    scenarioReply = () => {
+    scenarioReply = (body) => {
+      if (!body.scenario.holdings.some((h) => h.ticker === GOLD)) return jsonResponse(200, fixtures.scenario);
       n += 1;
       return n === 1 ? jsonResponse(200, first) : new Promise((r) => (release = r));
     };
@@ -352,7 +355,7 @@ describe('disclosure and estimate mixing with added tickers', () => {
     // Move 5 pp from TECHA to GOLD: a new, valid scenario request that stays pending.
     fireEvent.change(screen.getByLabelText('Scenario weight for DEMO-TECHA (%)'), { target: { value: '15' } });
     fireEvent.change(screen.getByLabelText(`Scenario weight for ${GOLD} (%)`), { target: { value: '5' } });
-    await waitFor(() => expect(scenarioCalls()).toHaveLength(2), T);
+    await waitFor(() => expect(goldCalls()).toHaveLength(2), T);
     expect(section()).toHaveTextContent('Updating…');
     expect(currentVol()).toBe(shown);
     expect(techa().split('→')[0]).toBe(techaBefore.split('→')[0]);
@@ -473,13 +476,13 @@ describe('a lookup that completes while the panel is disabled', () => {
     fireEvent.change(screen.getByLabelText('Ticker 1'), { target: { value: 'DEMO-BROAD' } });
     fireEvent.change(screen.getAllByLabelText(/^Weight/)[0] ?? screen.getByLabelText('Ticker 1'), { target: { value: '41' } });
     await waitFor(() => expect(screen.getByLabelText('Scenario weight for DEMO-TECHA (%)')).toBeDisabled());
-    const before = scenarioCalls().length;
     await act(async () => {
       resolve({ ok: true, status: 200, json: () => Promise.resolve({ valid: true, name: 'x', issues: [] }) });
     });
     expect(screen.queryByLabelText(`Scenario weight for ${GOLD} (%)`)).not.toBeInTheDocument();
     expect(screen.getByText(/DEMO-GOLD was not added: the analysis above is out of date\. Run the analysis again\./)).toBeInTheDocument();
-    expect(scenarioCalls()).toHaveLength(before);
+    await new Promise((r) => setTimeout(r, 400)); // longer than the debounce
+    expect(goldCalls()).toHaveLength(0);
   });
 });
 
@@ -527,7 +530,8 @@ describe('a lookup that resolves late', () => {
     fireEvent.change(screen.getByLabelText('Ticker 1'), { target: { value: 'DEMO-BROAD' } });
     fireEvent.click(screen.getByRole('button', { name: 'Analyze risk' }));
     await waitFor(() => expect(calls.filter((c) => c.url === '/api/portfolio/analyze' && !c.body.scenario)).toHaveLength(2));
-    await act(async () => {}); // let the new analysis render and replace the panel
+    // The new analysis replaces the panel (and its checking status).
+    await waitFor(() => expect(document.querySelector('.whatif-add [role="status"]')).toHaveTextContent(/^$/));
     await act(async () => {
       finish();
     });

@@ -640,3 +640,62 @@ def test_lookup_with_unsupported_as_of_is_a_structured_422():
     r = client.get("/api/securities/lookup", params={"symbol": "DEMO-BROAD", "as_of": "1990-01-05T18:00:00-05:00"})
     assert r.status_code == 422
     assert r.json()["error"]["issues"][0]["code"] == "unsupported_as_of"
+
+
+def _gappy_client(drops):
+    class P(CombinedGapProvider):
+        DROPS = drops
+
+    return TestClient(create_app(P()))
+
+
+_BASE2 = [{"ticker": "DEMO-BROAD", "weight": 0.6}, {"ticker": "DEMO-BOND", "weight": 0.4}]
+
+
+def _scenario(c, *extra):
+    h = [{"ticker": "DEMO-BROAD", "weight": 0.5}, {"ticker": "DEMO-BOND", "weight": 0.4}]
+    h += [{"ticker": t, "weight": 0.1 / len(extra)} for t in extra]
+    return c.post("/api/portfolio/analyze", json={"holdings": _BASE2, "scenario": {"holdings": h}})
+
+
+def test_three_combined_gappy_tickers_get_a_remedy_that_is_true():
+    c = _gappy_client({
+        "DEMO-BROAD": [-200, -190, -180, -170],  # baseline: 244 left
+        "DEMO-GOLD": [-100, -90],
+        "DEMO-TECHA": [-60, -50],
+        "DEMO-TECHB": [-30, -20],
+    })
+    for t in ("DEMO-GOLD", "DEMO-TECHA", "DEMO-TECHB"):
+        assert _scenario(c, t).status_code == 200
+    r = _scenario(c, "DEMO-GOLD", "DEMO-TECHA", "DEMO-TECHB")
+    assert r.status_code == 422
+    issues = r.json()["error"]["issues"]
+    assert {i["symbol"] for i in issues} == {"DEMO-GOLD", "DEMO-TECHA", "DEMO-TECHB"}
+    assert "232 of 252" in issues[0]["reason"]
+    assert issues[0]["remediation"] == (
+        "Remove one or more of DEMO-GOLD, DEMO-TECHA or DEMO-TECHB from the scenario, or choose other tickers."
+    )
+
+
+def test_a_ticker_with_another_problem_is_not_blamed_on_its_gappy_neighbours():
+    c = _gappy_client({
+        "DEMO-BROAD": [-200, -190, -180, -170],
+        "DEMO-GOLD": [-100, -90],  # passes with the baseline (240)
+        "DEMO-EURO": [-60, -50, -40, -30],  # unsupported currency, and its gaps break joint coverage
+    })
+    assert _scenario(c, "DEMO-GOLD").status_code == 200
+    r = _scenario(c, "DEMO-GOLD", "DEMO-EURO")
+    assert r.status_code == 422
+    issues = r.json()["error"]["issues"]
+    assert [(i["symbol"], i["code"]) for i in issues] == [("DEMO-EURO", "unsupported_currency")]
+
+
+def test_one_gappy_ticker_left_after_dropping_a_flagged_one_uses_the_single_wording():
+    c = _gappy_client({
+        "DEMO-BROAD": [-200, -190, -180, -170],
+        "DEMO-GOLD": [-100, -90, -80],  # alone with the baseline: 238, fails by itself
+        "DEMO-EURO": [-60, -50],
+    })
+    r = _scenario(c, "DEMO-GOLD", "DEMO-EURO")
+    issues = {(i["symbol"], i["code"]) for i in r.json()["error"]["issues"]}
+    assert ("DEMO-GOLD", "scenario_coverage") in issues and ("DEMO-EURO", "unsupported_currency") in issues

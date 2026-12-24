@@ -327,24 +327,51 @@ def _scenario_coverage_error(
             for a, n in culprits.items()
         ]
     else:
-        # No single added ticker fails alone: their gaps only add up. Name just the added
-        # tickers that have missing returns on the baseline's days (gap-free ones are not at fault).
-        gappy = {i.symbol for i in e.issues if i.code == "insufficient_common_coverage"}
-        named = [a for a in added if a in gappy and a not in flagged]
-        if not named:
-            return e
-        who = " and ".join(named) if len(named) < 3 else ", ".join(named[:-1]) + " and " + named[-1]
-        either = " or ".join(named) if len(named) < 3 else ", ".join(named[:-1]) + " or " + named[-1]
-        new = [
-            DataIssue(
-                a,
-                "scenario_coverage",
-                f"With {who} added together, {e.common_returns} of {WINDOW_RETURNS} return dates have "
-                f"prices for every ticker (minimum {MIN_COMMON_RETURNS}).",
-                f"Remove one of {either} from the scenario, or choose other tickers.",
+        # No single added ticker fails alone: their gaps only add up. Leave out the added tickers
+        # that fail for another reason (they are reported on their own) and look again.
+        usable = [a for a in added if a not in flagged]
+        try:
+            _window_from_batch(batch, base_symbols + usable, as_of)
+        except DataPolicyError as e3:
+            gappy = {i.symbol for i in e3.issues if i.code == "insufficient_common_coverage"}
+            named = [a for a in usable if a in gappy]  # gap-free added tickers are not at fault
+            if not named:
+                return e
+            n = e3.common_returns
+        else:
+            # Only the tickers with other problems break the joint coverage: report just those.
+            err = DataPolicyError(others)
+            err.batch = getattr(e, "batch", None)
+            return err
+        if len(named) == 1:
+            a = named[0]
+            new = [
+                DataIssue(
+                    a,
+                    "scenario_coverage",
+                    f"Adding {a} leaves {n} of {WINDOW_RETURNS} return dates with prices for every "
+                    f"ticker (minimum {MIN_COMMON_RETURNS}).",
+                    f"Remove {a} from the scenario, or choose another ticker.",
+                )
+            ]
+        else:
+            last = f"{', '.join(named[:-1])} and {named[-1]}" if len(named) > 2 else " and ".join(named)
+            last_or = f"{', '.join(named[:-1])} or {named[-1]}" if len(named) > 2 else " or ".join(named)
+            remedy = (
+                f"Remove one of {last_or} from the scenario, or choose other tickers."
+                if len(named) == 2
+                else f"Remove one or more of {last_or} from the scenario, or choose other tickers."
             )
-            for a in named
-        ]
+            new = [
+                DataIssue(
+                    a,
+                    "scenario_coverage",
+                    f"With {last} added together, {n} of {WINDOW_RETURNS} return dates have prices "
+                    f"for every ticker (minimum {MIN_COMMON_RETURNS}).",
+                    remedy,
+                )
+                for a in named
+            ]
     err = DataPolicyError(others + new)
     err.batch = getattr(e, "batch", None)
     return err

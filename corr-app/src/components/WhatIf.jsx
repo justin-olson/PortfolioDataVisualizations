@@ -8,7 +8,7 @@ import { formatPct, formatPp, normalizeWeights, parsePct, totalIsValid, totalPct
 const CHANGE_HIGHLIGHT = 0.0025;
 
 // Current has no response for the added tickers yet: placeholder is an ellipsis while a
-// request is on its way, a dash when none is (invalid weights, or the request failed).
+// request is on its way, an en dash when none is (invalid weights, or the request failed).
 const noBaseline = (placeholder) => ({ noBaseline: true, placeholder });
 
 // One forecast cell: undefined = scenario not computed yet (a dash); null =
@@ -136,7 +136,7 @@ export default function WhatIf({
     result ?? (lastResult && sameSet(lastResult.scenario?.added_symbols ?? [], added) ? lastResult : null);
   const baseline = added.length === 0 ? (result?.baseline ?? shownBaseline) : (cur?.baseline ?? null);
   const base = baseline ? Object.fromEntries(baseline.holdings.map((h) => [h.ticker, h])) : null;
-  const placeholder = pending && valid ? '…' : '—';
+  const placeholder = pending && valid ? '…' : '–';
   const weightOf = Object.fromEntries(shownBaseline.holdings.map((h) => [h.ticker, h.weight]));
   const scenBy = scen ? Object.fromEntries(scen.holdings.map((h) => [h.ticker, h])) : {};
   const delta = scen?.volatility_change;
