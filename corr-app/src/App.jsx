@@ -346,7 +346,9 @@ export default function App() {
                     : 'Prices were revised by the data provider since your first analysis. The current figures use the updated data for both portfolios.'}
                 </p>
               )}
-              <div ref={resultsRef} tabIndex={-1} className="results-anchor" aria-label="Results" />
+              <h2 ref={resultsRef} tabIndex={-1} className="results-anchor sr-only">
+                Analysis results
+              </h2>
               <Summary result={result} stale={stale} />
               <RiskTable block={result.baseline} selected={selected} onSelect={setSelected} />
               <RiskNetwork

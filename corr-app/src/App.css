@@ -123,7 +123,11 @@ h3 {
   width: 1px;
   height: 1px;
   overflow: hidden;
+  margin: -1px;
+  padding: 0;
+  border: 0;
   clip: rect(0 0 0 0);
+  clip-path: inset(50%);
   white-space: nowrap;
 }
 
@@ -537,6 +541,22 @@ thead th {
   overflow-x: auto;
 }
 
+/* Right-edge fade shown while a scroller has more content to its right. */
+.scroll-cue {
+  position: relative;
+}
+
+.scroll-cue.more::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 28px;
+  pointer-events: none;
+  background: linear-gradient(to right, transparent, var(--surface-1));
+}
+
 .axis-label {
   font-size: 11px;
   fill: var(--text-secondary);
@@ -601,6 +621,7 @@ thead th {
 }
 
 .scroll-x {
+  position: relative; /* containing block for absolutely positioned (.sr-only) children */
   overflow-x: auto;
 }
 

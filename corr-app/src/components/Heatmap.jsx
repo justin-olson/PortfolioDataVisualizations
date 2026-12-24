@@ -1,6 +1,7 @@
 import { useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { color as d3color, interpolateLab, piecewise } from 'd3';
 import { formatPct } from '../weights.js';
+import { useOverflowCue } from '../useOverflowCue.js';
 
 // Fixed diverging scale from -1 to +1: blue for negative, neutral gray at 0,
 // red for positive. The scale never rescales to the data.
@@ -48,6 +49,7 @@ export default function Heatmap({ symbols, correlation, reason, block, selected,
   const [focusCell, setFocusCell] = useState([0, 0]);
   const [asTable, setAsTable] = useState(false);
   const cellRefs = useRef({});
+  const scrollCue = useOverflowCue();
   const scheme = useScheme();
   const color = useMemo(() => piecewise(interpolateLab, STOPS[scheme]), [scheme]);
 
@@ -177,7 +179,8 @@ export default function Heatmap({ symbols, correlation, reason, block, selected,
             </label>
             <span className="hint">Display only; calculations are unchanged.</span>
           </div>
-          <div className="heatmap-wrap">
+          <div className={`scroll-cue ${scrollCue.overflow && !scrollCue.atEnd ? 'more' : ''}`}>
+          <div className="heatmap-wrap" ref={scrollCue.ref}>
             <svg
               width={width}
               height={size}
@@ -188,30 +191,6 @@ export default function Heatmap({ symbols, correlation, reason, block, selected,
             >
               {syms.map((s, i) => (
                 <g key={`l-${s}`}>
-                  <g
-                    className="axis-button"
-                    role="button"
-                    tabIndex={0}
-                    aria-pressed={sel === i}
-                    aria-label={`Select ${s}`}
-                    onClick={() => toggle(s)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' || e.key === ' ') {
-                        e.preventDefault();
-                        toggle(s);
-                      }
-                    }}
-                  >
-                    <text
-                      x={label - 6}
-                      y={label + i * cell + cell / 2}
-                      textAnchor="end"
-                      dominantBaseline="middle"
-                      className={`axis-label ${sel === i ? 'strong' : ''}`}
-                    >
-                      {s}
-                    </text>
-                  </g>
                   <text
                     transform={`translate(${label + i * cell + cell / 2}, ${label - 6}) rotate(-45)`}
                     className={`axis-label ${sel === i ? 'strong' : ''}`}
@@ -224,6 +203,32 @@ export default function Heatmap({ symbols, correlation, reason, block, selected,
               ))}
               {corr.map((row, i) => (
                 <g key={`row-${i}`} role="row">
+                  <g role="rowheader">
+                    <g
+                      className="axis-button"
+                      role="button"
+                      tabIndex={0}
+                      aria-pressed={sel === i}
+                      aria-label={`Select ${syms[i]}`}
+                      onClick={() => toggle(syms[i])}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          toggle(syms[i]);
+                        }
+                      }}
+                    >
+                      <text
+                        x={label - 6}
+                        y={label + i * cell + cell / 2}
+                        textAnchor="end"
+                        dominantBaseline="middle"
+                        className={`axis-label ${sel === i ? 'strong' : ''}`}
+                      >
+                        {syms[i]}
+                      </text>
+                    </g>
+                  </g>
                   {row.map((r, j) => {
                     const diag = i === j;
                     const faded = r !== null && !diag && Math.abs(r) < threshold;
@@ -308,6 +313,8 @@ export default function Heatmap({ symbols, correlation, reason, block, selected,
               </div>
             )}
           </div>
+          </div>
+          {scrollCue.overflow && <p className="hint">Scroll sideways to see all {n} holdings.</p>}
         </>
       )}
 
