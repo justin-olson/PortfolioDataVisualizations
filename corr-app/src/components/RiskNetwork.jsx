@@ -424,6 +424,7 @@ export default function RiskNetwork({ symbols, correlation, reason, block, selec
     return rho < 0 ? 'cneg' : 'cpos';
   };
   const selLinks = sel ? net.links.filter((l) => l.shown && (l.source === sel || l.target === sel)) : [];
+  // Dimming follows every shown line, drawn or not.
   const linked = new Set(selLinks.flatMap((l) => [l.source, l.target]));
 
   const rings = net.groups.map((g) => ({ g, ...enclosure(g.members, pos, focus) }));
@@ -433,6 +434,9 @@ export default function RiskNetwork({ symbols, correlation, reason, block, selec
   // column (narrow screens) they would only cross each other.
   const sideBySide = new Set(cells.map((c) => c.y0)).size < cells.length;
   const showUnitLines = !sel && net.groups.length > 0 && sideBySide;
+  // Stacked cells: a line to another cell would run through the cells between.
+  const drawnLinks = sideBySide ? selLinks : selLinks.filter((l) => pos[l.source].cell === pos[l.target].cell);
+  const hiddenLines = selLinks.length - drawnLinks.length;
   const unitLines = showUnitLines ? net.unitLinks.filter((l) => l.shown) : [];
 
   function svgPoint(e) {
@@ -557,6 +561,7 @@ export default function RiskNetwork({ symbols, correlation, reason, block, selec
             <span>
               Circle area now shows each holding's correlation with <strong>{sel}</strong>, with the value under
               each name; {sel} is drawn at full size (a correlation of 1) for reference.
+              {hiddenLines > 0 ? ' On a narrow screen, lines are drawn only to holdings under the same heading.' : ''}
             </span>
             <button type="button" className="link" onClick={() => onSelect(null)}>
               Clear selection
@@ -607,7 +612,7 @@ export default function RiskNetwork({ symbols, correlation, reason, block, selec
                 />
               );
             })}
-            {selLinks.map((l) => {
+            {drawnLinks.map((l) => {
               const a = pos[l.source];
               const b = pos[l.target];
               return (

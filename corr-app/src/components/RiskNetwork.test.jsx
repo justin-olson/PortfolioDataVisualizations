@@ -192,6 +192,75 @@ describe('RiskNetwork', () => {
     await waitFor(() => expect((radius('B') / radius('A')) ** 2).toBeCloseTo(0.81, 6), { timeout: 3000 });
   });
 
+  // Two groups (A,B) and (C,D); A and C correlate -0.5, so selecting A shows
+  // one line inside its group (A-B) and one across groups (A-C). D (0.1) is
+  // below the 0.30 line threshold.
+  const twoGroups = {
+    symbols: ['A', 'B', 'C', 'D'],
+    correlation: [
+      [1, 0.9, -0.5, 0.1],
+      [0.9, 1, 0.1, 0.1],
+      [-0.5, 0.1, 1, 0.9],
+      [0.1, 0.1, 0.9, 1],
+    ],
+    block: { holdings: [h('A', 0.05, 0.25), h('B', 0.05, 0.25), h('C', 0.05, 0.25), h('D', 0.05, 0.25)] },
+    onSelect: () => {},
+  };
+  const NARROW_NOTE = /On a narrow screen, lines are drawn only to holdings under the same heading/;
+
+  it('draws selected-holding lines only under the same heading when the groups stack', () => {
+    motion(true);
+    const { container } = render(<RiskNetwork {...twoGroups} selected="A" />);
+    const node = nodeIn(container);
+    // Stacked layout: the groups sit one above the other.
+    const cy = (id) => node(id).getAttribute('transform').split(',')[1];
+    expect(cy('A')).not.toBe(cy('C'));
+    // Only A-B (same group) is drawn; A-C would cross the cell between.
+    expect(container.querySelectorAll('.link-line.hot')).toHaveLength(1);
+    expect(container.querySelector('.link-line.hot.pos')).not.toBeNull();
+    expect(container.querySelector('.link-line.hot.neg')).toBeNull();
+    // Fading still follows every shown pair, drawn or not.
+    expect(node('B')).not.toHaveClass('dim');
+    expect(node('C')).not.toHaveClass('dim');
+    expect(node('D')).toHaveClass('dim');
+    expect(screen.getByText(NARROW_NOTE)).toBeInTheDocument();
+  });
+
+  it('draws the line across groups when the groups sit side by side', () => {
+    motion(true);
+    const spy = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(1200);
+    try {
+      const { container } = render(<RiskNetwork {...twoGroups} selected="A" />);
+      // Side by side: the groups sit left and right of each other, not in one column.
+      const x = (id) => Number(nodeIn(container)(id).getAttribute('transform').match(/translate\(([-\d.]+)/)[1]);
+      expect(Math.abs(x('A') - x('C'))).toBeGreaterThan(100);
+      expect(container.querySelectorAll('.link-line.hot')).toHaveLength(2);
+      expect(container.querySelector('.link-line.hot.neg')).not.toBeNull();
+      expect(nodeIn(container)('C')).not.toHaveClass('dim');
+      expect(nodeIn(container)('D')).toHaveClass('dim');
+      expect(screen.queryByText(NARROW_NOTE)).not.toBeInTheDocument();
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('keeps every line, with no note, when nothing is grouped (one cell)', () => {
+    motion(true);
+    const flat = {
+      symbols: ['A', 'B', 'C'],
+      correlation: [
+        [1, 0.1, -0.5],
+        [0.1, 1, 0.1],
+        [-0.5, 0.1, 1],
+      ],
+      block: { holdings: [h('A', 0.05, 0.3), h('B', 0.05, 0.3), h('C', 0.05, 0.4)] },
+      onSelect: () => {},
+    };
+    const { container } = render(<RiskNetwork {...flat} selected="A" />);
+    expect(container.querySelectorAll('.link-line.hot')).toHaveLength(1);
+    expect(screen.queryByText(NARROW_NOTE)).not.toBeInTheDocument();
+  });
+
   it('starts measuring when the chart first appears after a one-holding result', () => {
     const observed = [];
     vi.stubGlobal(
