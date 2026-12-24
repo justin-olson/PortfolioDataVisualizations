@@ -56,3 +56,49 @@ overflows.
 The original D3 network view (static CSVs) is kept unchanged in
 `src/legacy/` until the new screens reach parity; open it with
 `?view=legacy-network`.
+
+## Visual audit
+
+`npm run audit:visual` drives the built app in a real Chrome and checks it against the launch
+standards. The same script runs in CI (`.github/workflows/visual-audit.yml`) on every pull request
+that touches `corr-app/` or `backend/`; the screenshots and `summary.md` are uploaded as the
+`visual-audit-output` artifact and the summary is shown on the job page.
+
+Run it locally (three terminals, from the repository root; use your own venv's Python):
+
+```bash
+# 1. backend on synthetic data, no market data and no outside network
+cd backend && PRE_PROVIDER=fixture python -m uvicorn app.main:app --port 8000
+# 2. build and serve the app; `vite preview` proxies /api to the backend
+cd corr-app && npm ci && npm run build && PRE_API_URL=http://127.0.0.1:8000 npx vite preview --port 4173
+# 3. run the audit
+cd corr-app && npm run audit:visual
+```
+
+Environment variables: `BASE_URL` (default `http://127.0.0.1:4173`, where the preview listens),
+`CHROME_PATH` (use this Chrome binary; by default the installed Chrome channel is used, nothing is
+downloaded), `AUDIT_OUT` (output directory). Use other ports if 8000 or 4173 are busy.
+
+What it does: widths 360, 768 and 1440 px, light and dark, portfolios of 1, 7 and 20 holdings
+(the 20 usable `DEMO-` symbols of the fixture) in the analyzed state; plus, at 360 px light and
+1440 px dark, the empty landing, loading (the request is held open), server unreachable, ticker
+errors, out of date, a holding selected in the network, what-if (add a ticker and move weight) and
+reload. Motion is reduced. A full run takes about 1.5 minutes; `-- --quick` runs 360 px light only
+(about 15 seconds).
+
+Failing checks (exit code 1): console or page errors, a document wider than the viewport or a
+visible element off-screen sideways, clipped or overlapping visible text, axe violations of impact
+serious or critical (wcag2a, wcag2aa, wcag21aa, wcag22aa), and "Share of risk" not visible at
+360 px. Report-only checks (never fail): text sizes (standard 2.2), small tap targets and main
+actions under 44 px on phones (5.3), whether a reload keeps the portfolio (1.5), axe moderate and
+minor. Text that is not rendered (closed `<details>`, visually hidden, clipped away) is ignored;
+overlap needs most of the smaller text box covered, and rotated SVG labels are compared by their
+real tilted boxes. There is no allowlist; if one is ever added it is printed in `summary.md`.
+
+Output goes to `corr-app/visual-audit-output/` (git-ignored): one PNG per snapshot,
+`report.json`, and `summary.md` keyed by standard number.
+
+Self-test: `npm run audit:visual -- --selftest` injects four known defects (a 500 px wide element,
+two overlapping texts, a clipped label, an unnamed button) and exits 0 only if the audit catches
+every one. `-- --inject=wide|overlap|clipped|noname` runs one of them through the normal checks
+and exits 1.
