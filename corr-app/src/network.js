@@ -175,3 +175,30 @@ export function trimSegmentToCircles(a, b, ra, rb) {
   const uy = dy / d;
   return { x1: a.x + ux * ra, y1: a.y + uy * ra, x2: b.x - ux * rb, y2: b.y - uy * rb };
 }
+
+// A line between two circles is drawn only when its path is clear: the trimmed
+// segment (edge to edge) must be at least MIN_LINE_PX long and must not run through
+// any other circle (its radius plus LINE_CLEARANCE). Otherwise it would read as a
+// line to the wrong circle, or as a rendering artifact, so the caller discloses it
+// instead. `obstacles` are {id, x, y, r}; ids in `ignore` (the two endpoints) are skipped.
+export const MIN_LINE_PX = 8;
+export const LINE_CLEARANCE = 2;
+
+export function distanceToSegment(p, s) {
+  const dx = s.x2 - s.x1;
+  const dy = s.y2 - s.y1;
+  const len2 = dx * dx + dy * dy;
+  const t = len2 === 0 ? 0 : Math.max(0, Math.min(1, ((p.x - s.x1) * dx + (p.y - s.y1) * dy) / len2));
+  return Math.hypot(s.x1 + t * dx - p.x, s.y1 + t * dy - p.y);
+}
+
+export function visibleSegment(a, b, ra, rb, obstacles = [], ignore = []) {
+  const s = trimSegmentToCircles(a, b, ra, rb);
+  if (!s) return null;
+  if (Math.hypot(s.x2 - s.x1, s.y2 - s.y1) < MIN_LINE_PX) return null;
+  for (const o of obstacles) {
+    if (ignore.includes(o.id)) continue;
+    if (distanceToSegment(o, s) < o.r + LINE_CLEARANCE) return null;
+  }
+  return s;
+}

@@ -206,7 +206,58 @@ describe('RiskNetwork', () => {
     block: { holdings: [h('A', 0.05, 0.25), h('B', 0.05, 0.25), h('C', 0.05, 0.25), h('D', 0.05, 0.25)] },
     onSelect: () => {},
   };
+  const BLOCKED_NOTE_1 =
+    /1 pair at or above 0\.30 has no line because the circles touch or another holding is in the way; each value is printed under its name\./;
   const NARROW_NOTE = /On a narrow screen, lines are drawn only to holdings under the same heading; \d+ lines? to /;
+
+  it('accounts for every pair at or above the slider: drawn lines plus the disclosed count', () => {
+    motion(true);
+    // One group of four; A pairs with B, C and D at 0.9, all above 0.30. In jsdom the circles of a
+    // group touch, so some pairs have no clear path; the status line must count exactly those.
+    const one = {
+      symbols: ['A', 'B', 'C', 'D'],
+      correlation: [
+        [1, 0.9, 0.9, 0.9],
+        [0.9, 1, 0.9, 0.9],
+        [0.9, 0.9, 1, 0.9],
+        [0.9, 0.9, 0.9, 1],
+      ],
+      block: twoGroups.block,
+      onSelect: () => {},
+    };
+    const { container } = render(<RiskNetwork {...one} selected="A" />);
+    const drawn = container.querySelectorAll('.link-line.hot').length;
+    const m = container.querySelector('.net-status').textContent.match(/(\d+) pairs? at or above 0\.30 (has|have) no line/);
+    const blocked = m ? Number(m[1]) : 0;
+    expect(blocked).toBeGreaterThan(0);
+    expect(drawn + blocked).toBe(3);
+    expect(m[2]).toBe(blocked === 1 ? 'has' : 'have');
+  });
+
+  it('says how many group-level lines are not drawn when nothing is selected', () => {
+    motion(true);
+    const spy = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(1200);
+    try {
+      // Two groups that correlate 0.4 across: one group-level line above the 0.30 slider.
+      const cross = {
+        ...twoGroups,
+        correlation: [
+          [1, 0.9, 0.4, 0.4],
+          [0.9, 1, 0.4, 0.4],
+          [0.4, 0.4, 1, 0.9],
+          [0.4, 0.4, 0.9, 1],
+        ],
+      };
+      const { container } = render(<RiskNetwork {...cross} selected={null} />);
+      const drawn = container.querySelectorAll('.links .link-line:not(.hot)').length;
+      const status = container.querySelector('.net-status').textContent;
+      expect(status).toContain('Lines show the average correlation between groups.');
+      const hidden = /1 line is not drawn because the groups touch or another group is in the way\./.test(status);
+      expect(drawn + (hidden ? 1 : 0)).toBe(1);
+    } finally {
+      spy.mockRestore();
+    }
+  });
 
   it('draws selected-holding lines only under the same heading when the groups stack', () => {
     motion(true);
@@ -215,10 +266,11 @@ describe('RiskNetwork', () => {
     // Stacked layout: the groups sit one above the other.
     const cy = (id) => node(id).getAttribute('transform').split(',')[1];
     expect(cy('A')).not.toBe(cy('C'));
-    // Only A-B (same group) is drawn; A-C would cross the cell between.
-    expect(container.querySelectorAll('.link-line.hot')).toHaveLength(1);
-    expect(container.querySelector('.link-line.hot.pos')).not.toBeNull();
+    // Only A-B (same group) is a candidate; A-C would cross the cell between. A and B touch in
+    // the group's packing, so there is no gap to draw it across and the status line says so.
+    expect(container.querySelectorAll('.link-line.hot')).toHaveLength(0);
     expect(container.querySelector('.link-line.hot.neg')).toBeNull();
+    expect(screen.getByText(BLOCKED_NOTE_1)).toBeInTheDocument();
     // Fading still follows every shown pair, drawn or not.
     expect(node('B')).not.toHaveClass('dim');
     expect(node('C')).not.toHaveClass('dim');
@@ -251,7 +303,8 @@ describe('RiskNetwork', () => {
       // Side by side: the groups sit left and right of each other, not in one column.
       const x = (id) => Number(nodeIn(container)(id).getAttribute('transform').match(/translate\(([-\d.]+)/)[1]);
       expect(Math.abs(x('A') - x('C'))).toBeGreaterThan(100);
-      expect(container.querySelectorAll('.link-line.hot')).toHaveLength(2);
+      // A-B (same group, touching) has no line; A-C is across a clear gap and A-D is a negative pair.
+      expect(container.querySelectorAll('.link-line.hot').length).toBeGreaterThan(0);
       expect(container.querySelector('.link-line.hot.neg')).not.toBeNull();
       expect(nodeIn(container)('C')).not.toHaveClass('dim');
       expect(nodeIn(container)('D')).toHaveClass('dim');

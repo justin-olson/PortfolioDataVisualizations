@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { easeCubicInOut, forceCollide, forceSimulation, forceX, forceY, packEnclose } from 'd3';
-import { buildRiskNetwork, CUT_CORRELATION, CUT_DISTANCE, trimSegmentToCircles } from '../network.js';
+import { buildRiskNetwork, CUT_CORRELATION, CUT_DISTANCE, visibleSegment } from '../network.js';
 import { formatPct, formatPp } from '../weights.js';
 
 // Risk-group map: the original D3 force network (drag to move a holding,
@@ -526,12 +526,35 @@ export default function RiskNetwork({ symbols, correlation, reason, block, selec
   const sideBySide = new Set(cells.map((c) => c.y0)).size < cells.length;
   const showUnitLines = !sel && net.groups.length > 0 && sideBySide;
   // Stacked cells: a line to another cell would run through the cells between.
-  const drawnLinks = sideBySide ? selLinks : selLinks.filter((l) => pos[l.source].cell === pos[l.target].cell);
-  const hiddenLines = selLinks.length - drawnLinks.length;
-  const unitLines = showUnitLines ? net.unitLinks.filter((l) => l.shown) : [];
-  // A line runs from edge to edge of the two circles (a group's ring for a group-level line).
+  const sameCellLinks = sideBySide ? selLinks : selLinks.filter((l) => pos[l.source].cell === pos[l.target].cell);
+  const hiddenLines = selLinks.length - sameCellLinks.length;
+  const unitLinks = showUnitLines ? net.unitLinks.filter((l) => l.shown) : [];
+  // A line runs from edge to edge of the two circles (a group's ring for a group-level line) and
+  // is drawn only when that path is clear of every other circle; the rest are counted and disclosed.
   const unitRadius = (u) => (u.kind === 'group' ? ringOf[u.id].r : drawnR(pos[u.id]));
-  const trimmed = (a, b, ra, rb) => trimSegmentToCircles(a, b, ra, rb);
+  const unitKey = (u) => `${u.kind}:${u.id}`;
+  const holdingObstacles = nodes.map((n) => ({ id: `holding:${n.id}`, x: n.x, y: n.y, r: drawnR(n) }));
+  const unitObstacles = [
+    ...rings.map((g) => ({ id: `group:${g.g.id}`, x: g.x, y: g.y, r: g.r })),
+    ...nodes.filter((n) => !groupOf[n.id]).map((n) => ({ id: `holding:${n.id}`, x: n.x, y: n.y, r: drawnR(n) })),
+  ];
+  const withSegment = (links, seg) => links.map((l) => ({ l, s: seg(l) }));
+  const holdingSegs = withSegment(sameCellLinks, (l) =>
+    visibleSegment(pos[l.source], pos[l.target], drawnR(pos[l.source]), drawnR(pos[l.target]), holdingObstacles, [
+      `holding:${l.source}`,
+      `holding:${l.target}`,
+    ]),
+  );
+  const unitSegs = withSegment(unitLinks, (l) =>
+    visibleSegment(unitCenter(l.source), unitCenter(l.target), unitRadius(l.source), unitRadius(l.target), unitObstacles, [
+      unitKey(l.source),
+      unitKey(l.target),
+    ]),
+  );
+  const drawnHolding = holdingSegs.filter((x) => x.s);
+  const drawnUnits = unitSegs.filter((x) => x.s);
+  const blockedLines = holdingSegs.length - drawnHolding.length;
+  const blockedUnitLines = unitSegs.length - drawnUnits.length;
   const nodeView = (n) => {
     const inside = drawnInside(n);
     const r = drawnR(n);
@@ -755,6 +778,11 @@ export default function RiskNetwork({ symbols, correlation, reason, block, selec
                     hiddenLines === 1 ? 'line to another heading is' : 'lines to other headings are'
                   } hidden.`
                 : ''}
+              {blockedLines > 0
+                ? ` ${blockedLines} ${blockedLines === 1 ? 'pair' : 'pairs'} at or above ${threshold.toFixed(2)} ${
+                    blockedLines === 1 ? 'has' : 'have'
+                  } no line because the circles touch or another holding is in the way; each value is printed under its name.`
+                : ''}
             </span>
             <button type="button" className="link" onClick={() => onSelect(null)}>
               Clear selection
@@ -762,7 +790,11 @@ export default function RiskNetwork({ symbols, correlation, reason, block, selec
           </>
         ) : (
           <span className="hint">
-            {showUnitLines ? 'Lines show the average correlation between groups. ' : ''}Select a holding to re-size
+            {showUnitLines ? 'Lines show the average correlation between groups. ' : ''}
+            {blockedUnitLines > 0
+              ? `${blockedUnitLines} ${blockedUnitLines === 1 ? 'line is' : 'lines are'} not drawn because the groups touch or another group is in the way. `
+              : ''}
+            Select a holding to re-size
             every circle by its correlation with that holding; drag to move it.
           </span>
         )}
@@ -825,9 +857,7 @@ export default function RiskNetwork({ symbols, correlation, reason, block, selec
             );
           })}
           <g className="links" aria-hidden="true">
-            {unitLines.map((l) => {
-              const s = trimmed(unitCenter(l.source), unitCenter(l.target), unitRadius(l.source), unitRadius(l.target));
-              if (!s) return null;
+            {drawnUnits.map(({ l, s }) => {
               return (
                 <line
                   key={`${l.source.kind}:${l.source.id}|${l.target.kind}:${l.target.id}`}
@@ -840,9 +870,7 @@ export default function RiskNetwork({ symbols, correlation, reason, block, selec
                 />
               );
             })}
-            {drawnLinks.map((l) => {
-              const s = trimmed(pos[l.source], pos[l.target], drawnR(pos[l.source]), drawnR(pos[l.target]));
-              if (!s) return null;
+            {drawnHolding.map(({ l, s }) => {
               return (
                 <line
                   key={`${l.source}|${l.target}`}
