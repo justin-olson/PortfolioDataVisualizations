@@ -39,8 +39,9 @@ export function getHealth(signal) {
   return request('/api/health', { signal });
 }
 
-export function lookupSymbol(symbol, source, signal) {
+export function lookupSymbol(symbol, source, signal, asOf) {
   const q = new URLSearchParams({ symbol, source });
+  if (asOf) q.set('as_of', asOf); // check against the analysis date, not the provider's default
   return request(`/api/securities/lookup?${q}`, { signal });
 }
 

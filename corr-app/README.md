@@ -2,8 +2,11 @@
 
 React + Vite single-page app for the risk analysis served by `../backend`.
 All numbers come from the backend; the app does no risk math of its own, so
-the baseline, the what-if scenario and the heatmap always share one covariance
-estimate.
+the summary, table and heatmap come from one covariance estimate on the
+portfolio's own price window. The what-if's Current and Scenario columns share
+one estimate with each other; when you add a ticker the estimate is on the days
+on which every ticker has prices, which can differ from the one above (the
+panel says so, and says if Current then differs from the summary).
 
 ## Run
 
@@ -34,8 +37,11 @@ labeled synthetic demo data.
 4. **Correlation**: heatmap on a fixed −1…+1 diverging scale with exact
    values, hover detail, a display-only fade threshold, a table view, and a
    per-holding pair list.
-5. **What if**: edit a copy of the weights; the server recomputes both
-   portfolios on the same window (`as_of` pinned to the baseline run).
+5. **What if**: edit a copy of the weights, add a ticker you do not hold (it
+   starts at 0% and is checked against the analysis date), or remove a holding
+   (a current holding is set to 0%, an added one is dropped); the server
+   recomputes both portfolios on the same window (`as_of` pinned to the baseline
+   run). If the data provider revises the baseline's prices, a banner says so.
 6. **Methodology**: estimator, data provenance and limitations.
 
 Errors list every failing holding with its reason and a *Remove* action.

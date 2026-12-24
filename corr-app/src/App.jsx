@@ -73,6 +73,9 @@ export default function App() {
   const [scenWeights, setScenWeights] = useState({});
   const [addedTickers, setAddedTickers] = useState([]); // scenario-only tickers, in the order added
   const [scen, setScen] = useState({ key: null, result: null, error: null });
+  // The last successful scenario response of this analysis: its baseline depends only on the
+  // universe and data, so it stays valid while a newer request for other weights is pending.
+  const [lastScen, setLastScen] = useState(null);
   const lookupSeq = useRef({});
   const runCount = useRef(0);
   const resultsRef = useRef(null);
@@ -117,6 +120,7 @@ export default function App() {
       setScenWeights(Object.fromEntries(rowsToRun.map((r) => [norm(r.ticker), String(r.weight).trim()])));
       setAddedTickers([]);
       setScen({ key: null, result: null, error: null });
+      setLastScen(null);
       setScrollToResults(true);
     } catch (e) {
       setAnalysis(null);
@@ -154,13 +158,17 @@ export default function App() {
         // together. If the covariance or window differs from the analysis
         // shown (the provider revised prices), replace the baseline too and
         // say so, rather than mixing two estimates. With tickers added the
-        // universe differs by design: the main analysis stays as it is and
-        // the what-if panel discloses the joint window.
-        if (!(res.scenario?.added_symbols?.length > 0) && snapshotOf(res) !== snapshotOf(analysis.result)) {
+        // universe differs by design: the main analysis stays as it is, the
+        // what-if panel discloses the joint window, and a revision of the
+        // baseline's own estimate (its digest) is announced instead.
+        if (res.scenario?.added_symbols?.length > 0) {
+          if (res.baseline_snapshot !== analysis.result.baseline_snapshot) setRevised('whatif');
+        } else if (snapshotOf(res) !== snapshotOf(analysis.result)) {
           setAnalysis((a) => ({ ...a, result: { ...res, scenario: null } }));
           setRevised(true);
         }
         setScen({ key: JSON.stringify(scenarioHoldings), result: res, error: null });
+        setLastScen(res);
       } catch (e) {
         if (e.name === 'AbortError') return;
         setScen({ key: JSON.stringify(scenarioHoldings), result: null, error: scenarioError(e) });
@@ -273,7 +281,7 @@ export default function App() {
       <header className="app-header">
         <div>
           <h1>Portfolio Risk Explorer</h1>
-          <p className="hint">Where is the risk in this portfolio, and what changes if I resize a holding?</p>
+          <p className="hint">Where is the risk in this portfolio, and what changes if I resize, add or remove a holding?</p>
         </div>
         <fieldset className="source">
           <legend>Data</legend>
@@ -333,8 +341,9 @@ export default function App() {
             <div className={`results ${stale ? 'is-stale' : ''}`}>
               {revised && (
                 <p className="banner stale" role="status">
-                  Prices were revised by the data provider since your first analysis. The current figures use the
-                  updated data for both portfolios.
+                  {revised === 'whatif'
+                    ? 'Prices were revised by the data provider since your analysis. The what-if below uses the revised prices; run the analysis again to update the summary, table and heatmap.'
+                    : 'Prices were revised by the data provider since your first analysis. The current figures use the updated data for both portfolios.'}
                 </p>
               )}
               <div ref={resultsRef} tabIndex={-1} className="results-anchor" aria-label="Results" />
@@ -382,6 +391,7 @@ export default function App() {
                   );
                 }}
                 result={scenarioResult}
+                lastResult={lastScen}
                 pending={scenarioPending}
                 error={scen.key === scenKey ? scen.error : null}
               />
