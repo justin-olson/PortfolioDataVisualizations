@@ -189,18 +189,19 @@ export default function Heatmap({ symbols, correlation, reason, block, selected,
               aria-label="Correlation heatmap"
               onMouseLeave={() => setTip(null)}
             >
-              {syms.map((s, i) => (
-                <g key={`l-${s}`}>
-                  <text
-                    transform={`translate(${label + i * cell + cell / 2}, ${label - 6}) rotate(-45)`}
-                    className={`axis-label ${sel === i ? 'strong' : ''}`}
-                    onClick={() => toggle(s)}
-                    aria-hidden="true"
-                  >
-                    {s}
-                  </text>
-                </g>
-              ))}
+              <g role="row">
+                {syms.map((s, i) => (
+                  <g key={`l-${s}`} role="columnheader" aria-label={s}>
+                    <text
+                      transform={`translate(${label + i * cell + cell / 2}, ${label - 6}) rotate(-45)`}
+                      className={`axis-label ${sel === i ? 'strong' : ''}`}
+                      onClick={() => toggle(s)}
+                    >
+                      {s}
+                    </text>
+                  </g>
+                ))}
+              </g>
               {corr.map((row, i) => (
                 <g key={`row-${i}`} role="row">
                   <g role="rowheader">
@@ -314,7 +315,14 @@ export default function Heatmap({ symbols, correlation, reason, block, selected,
             )}
           </div>
           </div>
-          {scrollCue.overflow && <p className="hint">Scroll sideways to see all {n} holdings.</p>}
+          {scrollCue.overflow && (
+            <p
+              className={`hint scroll-note ${scrollCue.atEnd ? 'done' : ''}`}
+              aria-hidden={scrollCue.atEnd ? 'true' : undefined}
+            >
+              Scroll sideways to see all {n} holdings.
+            </p>
+          )}
         </>
       )}
 

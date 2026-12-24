@@ -112,6 +112,31 @@ const forAdded = (reply) => (body) => (hasGold(body) ? reply() : jsonResponse(20
 const lookupCalls = () => calls.filter((c) => c.url.startsWith('/api/securities/lookup'));
 const T = { timeout: 3000 };
 
+describe('results and what-if table accessibility', () => {
+  it('moves focus to the summary heading (no extra heading) on a narrow screen after an analysis', async () => {
+    window.matchMedia = (q) => ({ matches: q.includes('max-width: 900px'), addEventListener() {}, removeEventListener() {} });
+    await analyze();
+    await waitFor(() => expect(document.activeElement?.id).toBe('summary-h'), T);
+    expect(document.activeElement.tagName).toBe('H2');
+    expect(screen.queryByRole('heading', { name: 'Analysis results' })).not.toBeInTheDocument();
+  });
+
+  it('labels every value cell of the what-if table for the stacked phone layout', async () => {
+    await analyze();
+    const input = screen.getByLabelText(`Scenario weight for ${fixtures.analyze.symbols[0]} (%)`);
+    const row = input.closest('tr');
+    const labels = [...row.querySelectorAll('td[data-label]')].map((td) => td.getAttribute('data-label'));
+    expect(labels).toEqual([
+      'Current weight',
+      'Scenario weight (%)',
+      'Share of risk, current → scenario',
+      'Contribution (pp), current → scenario',
+      'Change (pp)',
+    ]);
+    expect(row.querySelector('td.c-remove button')).not.toBeNull();
+  });
+});
+
 describe('adding and removing tickers in the what-if', () => {
   it('looks the ticker up, adds it at 0% and sends it in the scenario', async () => {
     await analyze();

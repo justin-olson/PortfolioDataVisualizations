@@ -546,6 +546,14 @@ thead th {
   position: relative;
 }
 
+.scroll-note {
+  transition: opacity 0.2s;
+}
+
+.scroll-note.done {
+  opacity: 0; /* same condition as the fade; the space stays reserved so nothing jumps */
+}
+
 .scroll-cue.more::after {
   content: '';
   position: absolute;
