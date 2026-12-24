@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import RiskNetwork, { layout } from './RiskNetwork.jsx';
 import { buildRiskNetwork } from '../network.js';
 
@@ -276,6 +276,429 @@ describe('RiskNetwork', () => {
     const { container } = render(<RiskNetwork {...flat} selected="A" />);
     expect(container.querySelectorAll('.link-line.hot')).toHaveLength(1);
     expect(screen.queryByText(NARROW_NOTE)).not.toBeInTheDocument();
+  });
+
+  // Dragging. jsdom measures every box as zero, so the svg reports its own
+  // width/height attributes and client points map 1:1 to svg points.
+  const dragProps = () => {
+    const symbols = Array.from({ length: 20 }, (_, i) => `T${String(i).padStart(2, '0')}`);
+    const correlation = symbols.map((_, i) =>
+      symbols.map((__, j) => (i === j ? 1 : Math.floor(i / 5) === Math.floor(j / 5) ? 0.8 : 0.1)),
+    );
+    const block = { holdings: symbols.map((t, i) => h(t, 0.001 * (1 + (i % 5) * 3), 0.05, 0.05)) };
+    return { symbols, correlation, block, onSelect: () => {} };
+  };
+  const focusFor = (props, id) => {
+    const i = props.symbols.indexOf(id);
+    return { id, rho: Object.fromEntries(props.symbols.map((s, j) => [s, props.correlation[i][j]])) };
+  };
+  const plainLayout = (props, focus = null) =>
+    layout(buildRiskNetwork({ symbols: props.symbols, correlation: props.correlation, block: props.block }), 280, focus);
+  const stubRect = () => {
+    Element.prototype.setPointerCapture = () => {};
+    return vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function rect() {
+      return {
+        left: 0,
+        top: 0,
+        width: Number(this.getAttribute('width')) || 0,
+        height: Number(this.getAttribute('height')) || 0,
+      };
+    });
+  };
+  const at = (container, id) => {
+    const m = nodeIn(container)(id).getAttribute('transform').match(/translate\(([-\d.]+),([-\d.]+)\)/);
+    return [Number(m[1]), Number(m[2])];
+  };
+  const drag = (container, id, dx, dy) => {
+    const [x, y] = at(container, id);
+    const svg = container.querySelector('svg.network[role="group"]');
+    fireEvent.pointerDown(nodeIn(container)(id), { button: 0, clientX: x, clientY: y });
+    fireEvent.pointerMove(svg, { clientX: x + dx, clientY: y + dy });
+    fireEvent.pointerUp(nodeIn(container)(id), { clientX: x + dx, clientY: y + dy });
+    return [x + dx, y + dy];
+  };
+  // The button follows the next simulation tick after a drag.
+  const pinnedNow = () => waitFor(() => expect(resetBtn()).toBeEnabled());
+  const resetBtn = () => screen.getByRole('button', { name: 'Reset layout' });
+  const expectNoOverlap = (container, ids) => {
+    for (let i = 0; i < ids.length; i += 1) {
+      for (let j = i + 1; j < ids.length; j += 1) {
+        const [ax, ay] = at(container, ids[i]);
+        const [bx, by] = at(container, ids[j]);
+        const ra = radiusIn(container)(ids[i]);
+        const rb = radiusIn(container)(ids[j]);
+        expect(Math.hypot(ax - bx, ay - by)).toBeGreaterThan(ra + rb - 1);
+      }
+    }
+  };
+
+  it('keeps a dragged holding at its relative spot in its group when the layout is rebuilt', () => {
+    motion(true);
+    const rect = stubRect();
+    try {
+      const props = dragProps();
+      const { container, rerender } = render(<RiskNetwork {...props} selected={null} />);
+      const before = plainLayout(props).nodes.find((n) => n.id === 'T07');
+      expect(resetBtn()).toBeDisabled();
+      const [fx, fy] = drag(container, 'T07', 14, 9);
+      const u = (fx - before.bx0) / (before.bx1 - before.bx0);
+      const v = (fy - before.by0) / (before.by1 - before.by0);
+
+      rerender(<RiskNetwork {...props} selected="T01" />);
+      const after = plainLayout(props, focusFor(props, 'T01')).nodes.find((n) => n.id === 'T07');
+      expect(after.bx1 - after.bx0).not.toBeCloseTo(before.bx1 - before.bx0, 3); // the bounds really changed
+      const [x, y] = at(container, 'T07');
+      expect(x).toBeCloseTo(after.bx0 + u * (after.bx1 - after.bx0), 3);
+      expect(y).toBeCloseTo(after.by0 + v * (after.by1 - after.by0), 3);
+      expectNoOverlap(container, props.symbols);
+      expect(resetBtn()).toBeEnabled();
+
+      // And back again when the selection is cleared.
+      rerender(<RiskNetwork {...props} selected={null} />);
+      const [x2, y2] = at(container, 'T07');
+      expect(x2).toBeCloseTo(before.bx0 + u * (before.bx1 - before.bx0), 3);
+      expect(y2).toBeCloseTo(before.by0 + v * (before.by1 - before.by0), 3);
+      expectNoOverlap(container, props.symbols);
+    } finally {
+      rect.mockRestore();
+    }
+  });
+
+  it('Reset layout forgets the dragged position', async () => {
+    motion(true);
+    const rect = stubRect();
+    try {
+      const props = dragProps();
+      const { container, rerender } = render(<RiskNetwork {...props} selected={null} />);
+      const plain = plainLayout(props).nodes.find((n) => n.id === 'T07');
+      drag(container, 'T07', 14, 9);
+      await pinnedNow();
+      fireEvent.click(resetBtn());
+      await waitFor(() => expect(resetBtn()).toBeDisabled());
+      // The next rebuild no longer restores it: the holding is at its plain home.
+      rerender(<RiskNetwork {...props} selected="T01" />);
+      rerender(<RiskNetwork {...props} selected={null} />);
+      const [x, y] = at(container, 'T07');
+      expect(x).toBeCloseTo(plain.homeX, 3);
+      expect(y).toBeCloseTo(plain.homeY, 3);
+      expect(resetBtn()).toBeDisabled();
+    } finally {
+      rect.mockRestore();
+    }
+  });
+
+  it('Reset layout moves a dragged holding back on its own, without a rebuild', async () => {
+    motion(true);
+    const rect = stubRect();
+    try {
+      const props = dragProps();
+      const { container, rerender } = render(<RiskNetwork {...props} selected={null} />);
+      drag(container, 'T07', 40, 30);
+      await pinnedNow();
+      // After a rebuild the simulation's targets are the restored (settled) homes.
+      rerender(<RiskNetwork {...props} selected="T01" />);
+      const plain = plainLayout(props, focusFor(props, 'T01')).nodes.find((n) => n.id === 'T07');
+      const away = () => {
+        const [x, y] = at(container, 'T07');
+        return Math.hypot(x - plain.homeX, y - plain.homeY);
+      };
+      const start = away();
+      expect(start).toBeGreaterThan(10);
+      fireEvent.click(resetBtn());
+      await waitFor(() => expect(away()).toBeLessThan(start * 0.25), { timeout: 4000 });
+    } finally {
+      rect.mockRestore();
+    }
+  });
+
+  it('keeps two pinned holdings apart when a selection enlarges them', async () => {
+    motion(true);
+    const rect = stubRect();
+    try {
+      const props = dragProps();
+      const { container, rerender } = render(<RiskNetwork {...props} selected={null} />);
+      drag(container, 'T07', 14, 9);
+      await pinnedNow();
+      const [tx, ty] = at(container, 'T07');
+      const [bx, by] = at(container, 'T08');
+      drag(container, 'T08', tx - bx + 2, ty - by); // dropped right on top of T07
+      rerender(<RiskNetwork {...props} selected="T05" />);
+      expectNoOverlap(container, props.symbols);
+      rerender(<RiskNetwork {...props} selected="T07" />);
+      expectNoOverlap(container, props.symbols);
+    } finally {
+      rect.mockRestore();
+    }
+  });
+
+  it('a new analysis clears dragged positions', async () => {
+    motion(true);
+    const rect = stubRect();
+    try {
+      const props = dragProps();
+      const { container, rerender } = render(<RiskNetwork {...props} selected={null} />);
+      const plain = plainLayout(props).nodes.find((n) => n.id === 'T07');
+      drag(container, 'T07', 14, 9);
+      await pinnedNow();
+      rerender(<RiskNetwork {...props} correlation={props.correlation.map((r) => [...r])} selected={null} />);
+      expect(resetBtn()).toBeDisabled();
+      const [x, y] = at(container, 'T07');
+      expect(x).toBeCloseTo(plain.homeX, 3);
+      expect(y).toBeCloseTo(plain.homeY, 3);
+    } finally {
+      rect.mockRestore();
+    }
+  });
+
+  // A group (A, B, E) plus two holdings that join nothing (C, D: "Not grouped").
+  const ungroupedProps = () => {
+    const symbols = ['A', 'B', 'C', 'D', 'E'];
+    const r = [
+      [1, 0.9, 0.05, 0.05, 0.9],
+      [0.9, 1, 0.05, 0.05, 0.9],
+      [0.05, 0.05, 1, 0.05, 0.05],
+      [0.05, 0.05, 0.05, 1, 0.05],
+      [0.9, 0.9, 0.05, 0.05, 1],
+    ];
+    const block = { holdings: symbols.map((t) => h(t, 0.05, 0.2)) };
+    return { symbols, correlation: r, block, onSelect: () => {} };
+  };
+
+  it('keeps a pin on a holding in the Not grouped cell through select and clear', () => {
+    motion(true);
+    const rect = stubRect();
+    try {
+      const props = ungroupedProps();
+      const { container, rerender } = render(<RiskNetwork {...props} selected={null} />);
+      const before = plainLayout(props).nodes.find((n) => n.id === 'C');
+      expect(before.cell).toBe('none');
+      const [fx, fy] = drag(container, 'C', 12, 7);
+      const u = (fx - before.bx0) / (before.bx1 - before.bx0);
+      const v = (fy - before.by0) / (before.by1 - before.by0);
+      rerender(<RiskNetwork {...props} selected="A" />);
+      const sel = plainLayout(props, focusFor(props, 'A')).nodes.find((n) => n.id === 'C');
+      let [x, y] = at(container, 'C');
+      expect(x).toBeCloseTo(sel.bx0 + u * (sel.bx1 - sel.bx0), 3);
+      expect(y).toBeCloseTo(sel.by0 + v * (sel.by1 - sel.by0), 3);
+      rerender(<RiskNetwork {...props} selected={null} />);
+      [x, y] = at(container, 'C');
+      expect(x).toBeCloseTo(before.bx0 + u * (before.bx1 - before.bx0), 3);
+      expect(y).toBeCloseTo(before.by0 + v * (before.by1 - before.by0), 3);
+    } finally {
+      rect.mockRestore();
+    }
+  });
+
+  it('restores the same relative spot after a width change (stacked, wide, stacked)', async () => {
+    motion(true);
+    const rect = stubRect();
+    let notify = null;
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        constructor(cb) {
+          notify = cb;
+        }
+        observe() {}
+        disconnect() {}
+      },
+    );
+    let w = 0;
+    const spy = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(() => w);
+    try {
+      const props = dragProps();
+      const { container } = render(<RiskNetwork {...props} selected={null} />);
+      const net = buildRiskNetwork({ symbols: props.symbols, correlation: props.correlation, block: props.block });
+      const nodeAt = (width) => layout(net, width, null).nodes.find((n) => n.id === 'T07');
+      const narrow = nodeAt(280);
+      const [fx, fy] = drag(container, 'T07', 14, 9);
+      const u = (fx - narrow.bx0) / (narrow.bx1 - narrow.bx0);
+      const v = (fy - narrow.by0) / (narrow.by1 - narrow.by0);
+      const expectSpot = async (width) => {
+        const n = nodeAt(width);
+        await waitFor(() => {
+          const [x, y] = at(container, 'T07');
+          expect(x).toBeCloseTo(n.bx0 + u * (n.bx1 - n.bx0), 3);
+          expect(y).toBeCloseTo(n.by0 + v * (n.by1 - n.by0), 3);
+        });
+      };
+      w = 1200;
+      act(() => notify());
+      expect(nodeAt(1200).bx0).not.toBeCloseTo(narrow.bx0, 1);
+      await expectSpot(1200);
+      w = 0;
+      act(() => notify());
+      await expectSpot(280);
+    } finally {
+      spy.mockRestore();
+      rect.mockRestore();
+    }
+  });
+
+  it('pointercancel mid-drag ends the drag and keeps the last pin', async () => {
+    motion(true);
+    const rect = stubRect();
+    try {
+      const onSelect = vi.fn();
+      const props = { ...dragProps(), onSelect };
+      const { container, rerender } = render(<RiskNetwork {...props} selected={null} />);
+      const [x, y] = at(container, 'T07');
+      const svg = container.querySelector('svg.network[role="group"]');
+      fireEvent.pointerDown(nodeIn(container)('T07'), { button: 0, clientX: x, clientY: y });
+      fireEvent.pointerMove(svg, { clientX: x + 14, clientY: y + 9 });
+      fireEvent.pointerCancel(nodeIn(container)('T07'));
+      await pinnedNow();
+      // The drag is over: further moves do nothing, and nothing was selected.
+      fireEvent.pointerMove(svg, { clientX: x + 60, clientY: y + 40 });
+      expect(onSelect).not.toHaveBeenCalled();
+      const [cx, cy] = at(container, 'T07');
+      expect(cx).toBeCloseTo(x + 14, 3);
+      expect(cy).toBeCloseTo(y + 9, 3);
+      rerender(<RiskNetwork {...props} selected="T01" />);
+      expect(resetBtn()).toBeEnabled();
+    } finally {
+      rect.mockRestore();
+    }
+  });
+
+  it('moves a holding dropped onto another pinned one clear of it; the other stays', async () => {
+    motion(true);
+    const rect = stubRect();
+    try {
+      const props = dragProps();
+      const { container } = render(<RiskNetwork {...props} selected={null} />);
+      drag(container, 'T07', 14, 9);
+      await pinnedNow();
+      const [tx, ty] = at(container, 'T07');
+      const [bx, by] = at(container, 'T08');
+      drag(container, 'T08', tx - bx + 2, ty - by); // dropped right on top of T07
+      // The drop is drawn on the next tick; then they are apart, T07 unmoved.
+      await waitFor(() => expect(at(container, 'T08')).not.toEqual([bx, by]));
+      expectNoOverlap(container, ['T07', 'T08']);
+      const [tx2, ty2] = at(container, 'T07');
+      expect(tx2).toBeCloseTo(tx, 3);
+      expect(ty2).toBeCloseTo(ty, 3);
+    } finally {
+      rect.mockRestore();
+    }
+  });
+
+  it('a drag over a pinned holding that is cancelled ends clear of it; the other stays', async () => {
+    motion(true);
+    const rect = stubRect();
+    try {
+      const props = dragProps();
+      const { container } = render(<RiskNetwork {...props} selected={null} />);
+      drag(container, 'T07', 14, 9);
+      await pinnedNow();
+      const [tx, ty] = at(container, 'T07');
+      const [bx, by] = at(container, 'T08');
+      const svg = container.querySelector('svg.network[role="group"]');
+      fireEvent.pointerDown(nodeIn(container)('T08'), { button: 0, clientX: bx, clientY: by });
+      fireEvent.pointerMove(svg, { clientX: tx + 2, clientY: ty });
+      fireEvent.pointerCancel(nodeIn(container)('T08'));
+      await waitFor(() => expect(at(container, 'T08')).not.toEqual([bx, by]));
+      expectNoOverlap(container, ['T07', 'T08']);
+      const [tx2, ty2] = at(container, 'T07');
+      expect(tx2).toBeCloseTo(tx, 3);
+      expect(ty2).toBeCloseTo(ty, 3);
+    } finally {
+      rect.mockRestore();
+    }
+  });
+
+  it('a cancelled click without movement neither selects nor pins', () => {
+    motion(true);
+    const rect = stubRect();
+    try {
+      const onSelect = vi.fn();
+      const props = { ...dragProps(), onSelect };
+      const { container } = render(<RiskNetwork {...props} selected={null} />);
+      const [x, y] = at(container, 'T07');
+      fireEvent.pointerDown(nodeIn(container)('T07'), { button: 0, clientX: x, clientY: y });
+      fireEvent.pointerCancel(nodeIn(container)('T07'));
+      expect(onSelect).not.toHaveBeenCalled();
+      expect(resetBtn()).toBeDisabled();
+    } finally {
+      rect.mockRestore();
+    }
+  });
+
+  it('a holding dropped on one pinned against a cell wall still ends clear of it, inside its cell', async () => {
+    motion(true);
+    const rect = stubRect();
+    try {
+      const props = dragProps();
+      const { container } = render(<RiskNetwork {...props} selected={null} />);
+      const plain = plainLayout(props).nodes;
+      const a = plain.find((n) => n.id === 'T08'); // the larger circle: its wall margin is larger
+      const b = plain.find((n) => n.id === 'T07');
+      // Pin T08 3 px from the left wall of its cell.
+      const [x7, y7] = at(container, 'T08');
+      drag(container, 'T08', a.bx0 + 3 - x7, a.by0 + 20 - y7);
+      await pinnedNow();
+      const [tx, ty] = at(container, 'T08');
+      const [bx, by] = at(container, 'T07');
+      // Drop T07 just left of it: the push away points into the wall.
+      drag(container, 'T07', tx - 2 - bx, ty - by);
+      await waitFor(() => expect(at(container, 'T07')).not.toEqual([bx, by]));
+      expectNoOverlap(container, ['T07', 'T08']);
+      const [x8, y8] = at(container, 'T07');
+      expect(x8).toBeGreaterThanOrEqual(b.bx0 - 1e-6);
+      expect(x8).toBeLessThanOrEqual(b.bx1 + 1e-6);
+      expect(y8).toBeGreaterThanOrEqual(b.by0 - 1e-6);
+      expect(y8).toBeLessThanOrEqual(b.by1 + 1e-6);
+      const [tx2, ty2] = at(container, 'T08');
+      expect(tx2).toBeCloseTo(tx, 3);
+      expect(ty2).toBeCloseTo(ty, 3);
+    } finally {
+      rect.mockRestore();
+    }
+  });
+
+  it('keeps pins across a re-render with the same analysis but clears them for a new one', async () => {
+    motion(true);
+    const rect = stubRect();
+    try {
+      const props = dragProps();
+      const { container, rerender } = render(<RiskNetwork {...props} selected={null} />);
+      drag(container, 'T07', 14, 9);
+      await pinnedNow();
+      const [x, y] = at(container, 'T07');
+      // Same symbols/correlation identities (a new block object and a new
+      // onSelect, as a parent re-render would give): the pin stays.
+      rerender(<RiskNetwork {...props} block={{ ...props.block }} onSelect={() => {}} selected="T01" />);
+      rerender(<RiskNetwork {...props} selected={null} />);
+      expect(resetBtn()).toBeEnabled();
+      const [x2, y2] = at(container, 'T07');
+      expect(x2).toBeCloseTo(x, 3);
+      expect(y2).toBeCloseTo(y, 3);
+      // New symbols identity: a new analysis.
+      rerender(<RiskNetwork {...props} symbols={[...props.symbols]} selected={null} />);
+      expect(resetBtn()).toBeDisabled();
+    } finally {
+      rect.mockRestore();
+    }
+  });
+
+  it('a click without movement selects but does not pin', () => {
+    motion(true);
+    const rect = stubRect();
+    try {
+      const onSelect = vi.fn();
+      const props = { ...dragProps(), onSelect };
+      const { container, rerender } = render(<RiskNetwork {...props} selected={null} />);
+      drag(container, 'T07', 1, 1); // under the 4 px threshold
+      expect(onSelect).toHaveBeenCalledWith('T07');
+      expect(resetBtn()).toBeDisabled();
+      rerender(<RiskNetwork {...props} selected="T01" />); // a rebuild would restore any pin
+      expect(resetBtn()).toBeDisabled();
+      onSelect.mockClear();
+      drag(container, 'T07', 14, 9); // a real drag does not select
+      expect(onSelect).not.toHaveBeenCalled();
+    } finally {
+      rect.mockRestore();
+    }
   });
 
   it('starts measuring when the chart first appears after a one-holding result', () => {
