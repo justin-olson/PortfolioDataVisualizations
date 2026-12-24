@@ -141,8 +141,35 @@ describe('adding and removing tickers in the what-if', () => {
       });
     await analyze();
     await addTicker('nope');
-    expect(await screen.findByText(/NOPE was not found\. Check the spelling\./)).toBeInTheDocument();
+    expect(
+      await screen.findByText('NOPE was not added. NOPE was not found. Check the spelling or choose another ticker.', {
+        exact: false,
+      }),
+    ).toBeInTheDocument();
     expect(screen.queryByLabelText('Scenario weight for NOPE (%)')).not.toBeInTheDocument();
+  });
+
+  it('never tells the user to remove a holding or rerun the analysis when the add form refuses a ticker', async () => {
+    lookupReply = () =>
+      jsonResponse(200, {
+        valid: false,
+        issues: [
+          {
+            symbol: 'DEMO-EURO',
+            code: 'non_usd_currency',
+            reason: 'DEMO-EURO is priced in EUR; only USD instruments are supported.',
+            remediation: 'Remove or replace this holding and run the analysis again.',
+          },
+        ],
+      });
+    await analyze();
+    await addTicker('DEMO-EURO');
+    const status = await screen.findByText(/DEMO-EURO was not added\./);
+    expect(status.textContent).toBe(
+      '\u26a0 DEMO-EURO was not added. DEMO-EURO is priced in EUR; only USD instruments are supported. Choose another ticker.',
+    );
+    expect(status.textContent).not.toMatch(/remove or replace|run the analysis again/i);
+    expect(screen.queryByLabelText('Scenario weight for DEMO-EURO (%)')).not.toBeInTheDocument();
   });
 
   it('shows a lookup failure as a message', async () => {

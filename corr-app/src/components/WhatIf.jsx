@@ -7,6 +7,15 @@ import { formatPct, formatPp, normalizeWeights, parsePct, totalIsValid, totalPct
 // highlighted as a changed contributor. Display only.
 const CHANGE_HIGHLIGHT = 0.0025;
 
+// The add form refused a ticker that was never added, so the backend's remediation
+// ("Remove or replace this holding and run the analysis again") does not apply:
+// say it was not added, why, and what to do about the ticker instead.
+export function addRefusalMessage(sym, issue) {
+  const reason = issue?.reason || `${sym} is not available.`;
+  const advice = issue?.code === 'unknown_symbol' ? 'Check the spelling or choose another ticker.' : 'Choose another ticker.';
+  return `${sym} was not added. ${reason} ${advice}`;
+}
+
 // Current has no response for the added tickers yet: placeholder is an ellipsis while a
 // request is on its way, an en dash when none is (invalid weights, or the request failed).
 const noBaseline = (placeholder) => ({ noBaseline: true, placeholder });
@@ -193,8 +202,7 @@ export default function WhatIf({
         return refuse(`${sym} was not added: the analysis above is out of date. Run the analysis again.`);
       }
       if (!res.valid) {
-        const i = res.issues?.[0];
-        return refuse([i?.reason || `${sym} is not available.`, i?.remediation].filter(Boolean).join(' '));
+        return refuse(addRefusalMessage(sym, res.issues?.[0]));
       }
       onAdd(sym);
       setDraft('');
