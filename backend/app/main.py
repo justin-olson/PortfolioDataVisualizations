@@ -130,6 +130,9 @@ def create_app(provider=None, demo_provider=None) -> FastAPI:
                             "remediation": "Enter a US ticker symbol such as SPY or BRK-B."}])
         try:
             return check_symbol(pick(source), sym, as_of)
+        except PortfolioInputError as e:
+            return _error(422, "invalid_portfolio", "The portfolio input is not valid.",
+                          [i.as_dict() for i in e.issues])
         except ProviderUnavailableError as e:
             return _provider_error(e)
 

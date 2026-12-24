@@ -315,18 +315,36 @@ def _scenario_coverage_error(
         except DataPolicyError as e2:
             if any(i.code == "insufficient_common_coverage" for i in e2.issues):
                 culprits[a] = e2.common_returns
-    if not culprits:  # only the added tickers together are too gappy
-        culprits = {a: e.common_returns for a in added if a not in flagged}
-    new = [
-        DataIssue(
-            a,
-            "scenario_coverage",
-            f"Adding {a} leaves {n} of {WINDOW_RETURNS} return dates with prices for every ticker "
-            f"(minimum {MIN_COMMON_RETURNS}).",
-            f"Remove {a} from the scenario, or choose another ticker.",
-        )
-        for a, n in culprits.items()
-    ]
+    if culprits:
+        new = [
+            DataIssue(
+                a,
+                "scenario_coverage",
+                f"Adding {a} leaves {n} of {WINDOW_RETURNS} return dates with prices for every ticker "
+                f"(minimum {MIN_COMMON_RETURNS}).",
+                f"Remove {a} from the scenario, or choose another ticker.",
+            )
+            for a, n in culprits.items()
+        ]
+    else:
+        # No single added ticker fails alone: their gaps only add up. Name just the added
+        # tickers that have missing returns on the baseline's days (gap-free ones are not at fault).
+        gappy = {i.symbol for i in e.issues if i.code == "insufficient_common_coverage"}
+        named = [a for a in added if a in gappy and a not in flagged]
+        if not named:
+            return e
+        who = " and ".join(named) if len(named) < 3 else ", ".join(named[:-1]) + " and " + named[-1]
+        either = " or ".join(named) if len(named) < 3 else ", ".join(named[:-1]) + " or " + named[-1]
+        new = [
+            DataIssue(
+                a,
+                "scenario_coverage",
+                f"With {who} added together, {e.common_returns} of {WINDOW_RETURNS} return dates have "
+                f"prices for every ticker (minimum {MIN_COMMON_RETURNS}).",
+                f"Remove one of {either} from the scenario, or choose other tickers.",
+            )
+            for a in named
+        ]
     err = DataPolicyError(others + new)
     err.batch = getattr(e, "batch", None)
     return err
@@ -397,7 +415,7 @@ def analyze(
 
     warnings: list[str] = []
     single = len(symbols) == 1
-    if len(baseline.symbols) == 1:
+    if single:
         warnings.append("One holding: pairwise correlation analytics are not shown.")
     if base_risk.risk_contribution_fraction is not None and any(
         f < 0 for f in base_risk.risk_contribution_fraction

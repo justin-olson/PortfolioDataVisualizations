@@ -538,7 +538,11 @@ def test_baseline_block_notes_and_warnings_describe_the_baseline_alone():
     one = [{"ticker": "DEMO-BROAD", "weight": 1.0}]
     plain1 = post({"holdings": one}).json()
     added1 = post({"holdings": one, "scenario": {"holdings": [{"ticker": "DEMO-BROAD", "weight": 0.5}, dict(GOLD, weight=0.5)]}}).json()
-    assert plain1["warnings"] and added1["warnings"] == plain1["warnings"]
+    # Response-level warnings describe this response: with an added ticker the correlation is
+    # returned, so there is no "One holding: ... not shown" warning beside it.
+    assert plain1["warnings"] and plain1["correlation"] is None
+    assert added1["correlation"] is not None
+    assert not any(w.startswith("One holding") for w in added1["warnings"])
     assert added1["baseline"]["forecast_scope_notes"] == plain1["baseline"]["forecast_scope_notes"]
 
 
@@ -589,3 +593,50 @@ def test_lookup_uses_the_given_as_of():
     assert default["last_completed_session"] != earlier["last_completed_session"]
     naive = client.get("/api/securities/lookup", params={"symbol": "DEMO-BROAD", "as_of": "2026-06-30T18:00:00"})
     assert naive.status_code == 422
+
+
+class CombinedGapProvider(FixtureProvider):
+    """Each added ticker passes with the baseline alone (240 complete returns), together they do not."""
+
+    DROPS = {
+        "DEMO-BROAD": [-200, -190, -180, -170],  # baseline: 8 missing returns, 244 left
+        "DEMO-GOLD": [-100, -90],  # +4 missing: 240, still enough
+        "DEMO-TECHA": [-60, -50],  # +4 missing: 240, still enough
+    }
+
+    def fetch(self, symbols, start, end):
+        batch = super().fetch(symbols, start, end)
+        for sym, idx in self.DROPS.items():
+            if sym in batch.adjusted_closes:
+                s = batch.adjusted_closes[sym]
+                batch.adjusted_closes[sym] = s.drop(s.index[idx])
+        return batch
+
+
+def test_combined_gaps_name_only_the_added_tickers_with_gaps():
+    cc = TestClient(create_app(CombinedGapProvider()))
+    base = [{"ticker": "DEMO-BROAD", "weight": 0.6}, {"ticker": "DEMO-BOND", "weight": 0.4}]
+    assert cc.post("/api/portfolio/analyze", json={"holdings": base}).json()["data"]["observations"] == 244
+
+    def scen(*extra):
+        h = [{"ticker": "DEMO-BROAD", "weight": 0.5}, {"ticker": "DEMO-BOND", "weight": 0.4}]
+        h += [{"ticker": t, "weight": 0.1 / len(extra)} for t in extra]
+        return cc.post("/api/portfolio/analyze", json={"holdings": base, "scenario": {"holdings": h}})
+
+    # Each added ticker alone is fine.
+    assert scen("DEMO-GOLD").status_code == 200 and scen("DEMO-TECHA").status_code == 200
+    r = scen("DEMO-GOLD", "DEMO-TECHA", "DEMO-SMALL")
+    assert r.status_code == 422
+    issues = r.json()["error"]["issues"]
+    assert {i["symbol"] for i in issues} == {"DEMO-GOLD", "DEMO-TECHA"}  # gap-free DEMO-SMALL is not blamed
+    assert {i["code"] for i in issues} == {"scenario_coverage"}
+    reason = issues[0]["reason"]
+    assert "DEMO-GOLD and DEMO-TECHA added together" in reason and "of 252" in reason
+    assert "DEMO-SMALL" not in reason and "Adding" not in reason
+    assert issues[0]["remediation"].startswith("Remove one of DEMO-GOLD or DEMO-TECHA")
+
+
+def test_lookup_with_unsupported_as_of_is_a_structured_422():
+    r = client.get("/api/securities/lookup", params={"symbol": "DEMO-BROAD", "as_of": "1990-01-05T18:00:00-05:00"})
+    assert r.status_code == 422
+    assert r.json()["error"]["issues"][0]["code"] == "unsupported_as_of"
