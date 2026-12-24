@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { averageLinkage, buildRiskNetwork, correlationDistance, CUT_DISTANCE } from './network.js';
+import { averageLinkage, buildRiskNetwork, correlationDistance, CUT_DISTANCE, trimSegmentToCircles } from './network.js';
 import fixtures from './test/fixtures/demo-responses.json';
 
 describe('correlationDistance', () => {
@@ -98,5 +98,28 @@ describe('buildRiskNetwork', () => {
     expect(net2.unitLinks).toEqual([
       { source: { kind: 'group', id: 'G1' }, target: { kind: 'holding', id: 'G1' }, r: 0.1, shown: true },
     ]);
+  });
+});
+
+describe('trimSegmentToCircles', () => {
+  it('starts and ends on the circle edges, along the line between the centers', () => {
+    const s = trimSegmentToCircles({ x: 0, y: 0 }, { x: 100, y: 0 }, 10, 20);
+    expect(s).toEqual({ x1: 10, y1: 0, x2: 80, y2: 0 });
+    const t = trimSegmentToCircles({ x: 0, y: 0 }, { x: 30, y: 40 }, 5, 10);
+    expect(t.x1).toBeCloseTo(3, 10);
+    expect(t.y1).toBeCloseTo(4, 10);
+    expect(t.x2).toBeCloseTo(24, 10);
+    expect(t.y2).toBeCloseTo(32, 10);
+  });
+
+  it('works in either direction and with circles of the same center side', () => {
+    const s = trimSegmentToCircles({ x: 100, y: 50 }, { x: 0, y: 50 }, 10, 20);
+    expect(s).toEqual({ x1: 90, y1: 50, x2: 20, y2: 50 });
+  });
+
+  it('draws nothing when the circles touch or overlap', () => {
+    expect(trimSegmentToCircles({ x: 0, y: 0 }, { x: 30, y: 0 }, 10, 20)).toBeNull();
+    expect(trimSegmentToCircles({ x: 0, y: 0 }, { x: 25, y: 0 }, 10, 20)).toBeNull();
+    expect(trimSegmentToCircles({ x: 0, y: 0 }, { x: 0, y: 0 }, 10, 20)).toBeNull();
   });
 });

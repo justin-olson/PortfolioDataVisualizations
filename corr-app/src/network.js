@@ -162,3 +162,16 @@ export function buildRiskNetwork({ symbols, correlation, block, threshold = CUT_
 
   return { nodes, links, unitLinks, groups: multi, ungrouped };
 }
+
+// Trim the segment between two circle centers so it starts and ends on the
+// circles' edges (radius ra at a, rb at b). Returns null when the circles touch
+// or overlap, since there is no visible gap to draw a line across.
+export function trimSegmentToCircles(a, b, ra, rb) {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const d = Math.hypot(dx, dy);
+  if (!(d > ra + rb + 1e-6)) return null;
+  const ux = dx / d;
+  const uy = dy / d;
+  return { x1: a.x + ux * ra, y1: a.y + uy * ra, x2: b.x - ux * rb, y2: b.y - uy * rb };
+}

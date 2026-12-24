@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { easeCubicInOut, forceCollide, forceSimulation, forceX, forceY, packEnclose } from 'd3';
-import { buildRiskNetwork, CUT_CORRELATION, CUT_DISTANCE } from '../network.js';
+import { buildRiskNetwork, CUT_CORRELATION, CUT_DISTANCE, trimSegmentToCircles } from '../network.js';
 import { formatPct, formatPp } from '../weights.js';
 
 // Risk-group map: the original D3 force network (drag to move a holding,
@@ -11,7 +11,8 @@ import { formatPct, formatPp } from '../weights.js';
 //                 (filled moves with it, hollow moves against it)
 //   enclosure   = a group from average-linkage clustering on correlation
 //   bars        = the group's share of capital vs share of risk
-//   lines       = signed correlation at or above a display threshold
+//   lines       = signed correlation at or above a display threshold, trimmed to the
+//                 circles' edges and drawn above them (labels stay on top)
 // Positions are arranged for readability only; distance is not a measure.
 
 const MIN_R = 3; // so a near-zero contributor stays visible and selectable
@@ -528,6 +529,19 @@ export default function RiskNetwork({ symbols, correlation, reason, block, selec
   const drawnLinks = sideBySide ? selLinks : selLinks.filter((l) => pos[l.source].cell === pos[l.target].cell);
   const hiddenLines = selLinks.length - drawnLinks.length;
   const unitLines = showUnitLines ? net.unitLinks.filter((l) => l.shown) : [];
+  // A line runs from edge to edge of the two circles (a group's ring for a group-level line).
+  const unitRadius = (u) => (u.kind === 'group' ? ringOf[u.id].r : drawnR(pos[u.id]));
+  const trimmed = (a, b, ra, rb) => trimSegmentToCircles(a, b, ra, rb);
+  const nodeView = (n) => {
+    const inside = drawnInside(n);
+    const r = drawnR(n);
+    return {
+      inside,
+      r,
+      twoLine: Boolean(sel && sel !== n.id && inside && r >= TWO_LINE_R),
+      dim: sel && sel !== n.id && !linked.has(n.id),
+    };
+  };
 
   function svgPoint(e) {
     const rect = svgRef.current.getBoundingClientRect();
@@ -775,44 +789,9 @@ export default function RiskNetwork({ symbols, correlation, reason, block, selec
               r={r}
             />
           ))}
-          <g className="links">
-            {unitLines.map((l) => {
-              const a = unitCenter(l.source);
-              const b = unitCenter(l.target);
-              return (
-                <line
-                  key={`${l.source.kind}:${l.source.id}|${l.target.kind}:${l.target.id}`}
-                  className={`link-line ${l.r < 0 ? 'neg' : 'pos'}`}
-                  x1={a.x}
-                  y1={a.y}
-                  x2={b.x}
-                  y2={b.y}
-                  strokeWidth={0.75 + 3 * Math.abs(l.r) ** 2}
-                />
-              );
-            })}
-            {drawnLinks.map((l) => {
-              const a = pos[l.source];
-              const b = pos[l.target];
-              return (
-                <line
-                  key={`${l.source}|${l.target}`}
-                  className={`link-line hot ${l.r < 0 ? 'neg' : 'pos'}`}
-                  x1={a.x}
-                  y1={a.y}
-                  x2={b.x}
-                  y2={b.y}
-                  strokeWidth={0.75 + 3 * Math.abs(l.r) ** 2}
-                />
-              );
-            })}
-          </g>
           {nodes.map((n) => {
             const d = info[n.id];
-            const inside = drawnInside(n);
-            const r = drawnR(n);
-            const twoLine = Boolean(sel && sel !== n.id && inside && r >= TWO_LINE_R);
-            const dim = sel && sel !== n.id && !linked.has(n.id);
+            const { r, dim } = nodeView(n);
             const g = groupOf[n.id];
             return (
               <g
@@ -842,27 +821,73 @@ export default function RiskNetwork({ symbols, correlation, reason, block, selec
                 <circle className="hit" r={Math.max(r, 16)} />
                 <circle className="focus-ring" r={Math.max(r, 10) + 4} />
                 <circle className="mark" r={r} />
-                <text
-                  className={`node-label ${inside ? 'inside' : ''}`}
-                  y={twoLine ? -7 : inside ? 0 : r + 11}
-                  textAnchor="middle"
-                  dominantBaseline={inside ? 'central' : 'auto'}
-                >
-                  {n.id}
-                </text>
-                {sel && sel !== n.id && rTo[n.id] !== undefined && (
-                  <text
-                    className={`link-value ${twoLine ? 'inside' : ''}`}
-                    y={twoLine ? 8 : inside ? r + 11 : r + 23}
-                    textAnchor="middle"
-                    dominantBaseline={twoLine ? 'central' : 'auto'}
-                  >
-                    {fmtR(rTo[n.id])}
-                  </text>
-                )}
               </g>
             );
           })}
+          <g className="links" aria-hidden="true">
+            {unitLines.map((l) => {
+              const s = trimmed(unitCenter(l.source), unitCenter(l.target), unitRadius(l.source), unitRadius(l.target));
+              if (!s) return null;
+              return (
+                <line
+                  key={`${l.source.kind}:${l.source.id}|${l.target.kind}:${l.target.id}`}
+                  className={`link-line ${l.r < 0 ? 'neg' : 'pos'}`}
+                  x1={s.x1}
+                  y1={s.y1}
+                  x2={s.x2}
+                  y2={s.y2}
+                  strokeWidth={0.75 + 3 * Math.abs(l.r) ** 2}
+                />
+              );
+            })}
+            {drawnLinks.map((l) => {
+              const s = trimmed(pos[l.source], pos[l.target], drawnR(pos[l.source]), drawnR(pos[l.target]));
+              if (!s) return null;
+              return (
+                <line
+                  key={`${l.source}|${l.target}`}
+                  className={`link-line hot ${l.r < 0 ? 'neg' : 'pos'}`}
+                  x1={s.x1}
+                  y1={s.y1}
+                  x2={s.x2}
+                  y2={s.y2}
+                  strokeWidth={0.75 + 3 * Math.abs(l.r) ** 2}
+                />
+              );
+            })}
+          </g>
+          {/* Labels are drawn last, above the lines, so a line never hides a name or value. */}
+          <g className="net-labels" aria-hidden="true">
+            {nodes.map((n) => {
+              const { inside, r, twoLine, dim } = nodeView(n);
+              return (
+                <g
+                  key={n.id}
+                  className={`net-label ${markClass(n.id)} ${sel === n.id ? 'selected' : ''} ${dim ? 'dim' : ''}`}
+                  transform={`translate(${n.x},${n.y})`}
+                >
+                  <text
+                    className={`node-label ${inside ? 'inside' : ''}`}
+                    y={twoLine ? -7 : inside ? 0 : r + 11}
+                    textAnchor="middle"
+                    dominantBaseline={inside ? 'central' : 'auto'}
+                  >
+                    {n.id}
+                  </text>
+                  {sel && sel !== n.id && rTo[n.id] !== undefined && (
+                    <text
+                      className={`link-value ${twoLine ? 'inside' : ''}`}
+                      y={twoLine ? 8 : inside ? r + 11 : r + 23}
+                      textAnchor="middle"
+                      dominantBaseline={twoLine ? 'central' : 'auto'}
+                    >
+                      {fmtR(rTo[n.id])}
+                    </text>
+                  )}
+                </g>
+              );
+            })}
+          </g>
           {cells.map((c) => {
             const x = c.cx - Math.min(c.w, Math.max(labelWidth(c.title, 7.2), HEAD_MIN_W)) / 2;
             const bx = x + 52;
@@ -924,6 +949,7 @@ export default function RiskNetwork({ symbols, correlation, reason, block, selec
       </p>
 
       <div className="net-legend" aria-hidden="true">
+        <span className="legend-set">
         {sel ? (
           <>
             <span>
@@ -963,17 +989,20 @@ export default function RiskNetwork({ symbols, correlation, reason, block, selec
             </span>
           </>
         )}
-        <span>
-          <svg width="22" height="10" className="network">
-            <line className="link-line pos" x1="1" y1="5" x2="21" y2="5" strokeWidth="2" />
-          </svg>{' '}
-          Positive correlation
         </span>
-        <span>
-          <svg width="22" height="10" className="network">
-            <line className="link-line neg" x1="1" y1="5" x2="21" y2="5" strokeWidth="2" />
-          </svg>{' '}
-          Negative correlation
+        <span className="legend-set">
+          <span>
+            <svg width="22" height="10" className="network">
+              <line className="link-line pos" x1="1" y1="5" x2="21" y2="5" strokeWidth="2" />
+            </svg>{' '}
+            Positive correlation
+          </span>
+          <span>
+            <svg width="22" height="10" className="network">
+              <line className="link-line neg" x1="1" y1="5" x2="21" y2="5" strokeWidth="2" />
+            </svg>{' '}
+            Negative correlation
+          </span>
         </span>
       </div>
       <p className="hint">
@@ -982,7 +1011,7 @@ export default function RiskNetwork({ symbols, correlation, reason, block, selec
       </p>
 
       <div className="scroll-x">
-        <table className="risk-table group-table">
+        <table className="risk-table group-table stack-table stack-groups">
           <caption className="sr-only">Groups of correlated holdings and their combined risk</caption>
           <thead>
             <tr>
@@ -1003,7 +1032,7 @@ export default function RiskNetwork({ symbols, correlation, reason, block, selec
             {cells.map((c) => (
               <tr key={c.id} className={sel && (groupOf[sel]?.id ?? 'none') === c.id ? 'selected' : ''}>
                 <th scope="row">{c.title}</th>
-                <td>
+                <td className="c-holdings" data-label="Holdings">
                   {c.members.map((m, i) => (
                     <span key={m} className="ticker-item">
                       <button type="button" className="link" aria-pressed={sel === m} onClick={() => toggle(m)}>
@@ -1013,11 +1042,15 @@ export default function RiskNetwork({ symbols, correlation, reason, block, selec
                     </span>
                   ))}
                 </td>
-                <td className="num">{pct(c.weight)}</td>
-                <td className={`num ${c.contribution < 0 ? 'neg-text' : ''}`}>
+                <td className="num c-cap" data-label="Capital">
+                  {pct(c.weight)}
+                </td>
+                <td className={`num c-share ${c.contribution < 0 ? 'neg-text' : ''}`} data-label="Share of risk">
                   {c.share === null ? formatPp(c.contribution) : pct(c.share)}
                 </td>
-                <td className="num">{c.group ? fmtR(c.group.meanCorrelation) : '–'}</td>
+                <td className="num c-avg" data-label="Avg. correlation within">
+                  {c.group ? fmtR(c.group.meanCorrelation) : '–'}
+                </td>
               </tr>
             ))}
           </tbody>
