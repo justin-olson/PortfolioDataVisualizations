@@ -203,7 +203,7 @@
    "forecast_unavailable_reason": null,
    "forecast_scope_notes": [
     "The benchmark tested 8 fixed portfolios; this combination of holdings and weights is not one of them.",
-    "5 of its 5 holdings are not among the benchmark's 18 securities."
+    "None of its 5 holdings are among the benchmark's 18 securities."
    ]
   },
   "scenario": null,
@@ -416,7 +416,7 @@
    "forecast_unavailable_reason": null,
    "forecast_scope_notes": [
     "The benchmark tested 8 fixed portfolios; this combination of holdings and weights is not one of them.",
-    "5 of its 5 holdings are not among the benchmark's 18 securities."
+    "None of its 5 holdings are among the benchmark's 18 securities."
    ]
   },
   "scenario": {
@@ -484,7 +484,7 @@
    "forecast_unavailable_reason": null,
    "forecast_scope_notes": [
     "The benchmark tested 8 fixed portfolios; this combination of holdings and weights is not one of them.",
-    "5 of its 5 holdings are not among the benchmark's 18 securities."
+    "None of its 5 holdings are among the benchmark's 18 securities."
    ],
    "forecast_change": {
     "horizon_volatility": -0.014286341290927602,
