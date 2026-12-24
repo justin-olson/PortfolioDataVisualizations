@@ -1,7 +1,7 @@
 // Visual audit of the Portfolio Risk Explorer in a real browser.
 //
-//   npm run audit:visual                  full matrix (about 4 minutes)
-//   npm run audit:visual -- --quick       one width/theme, 7 holdings (about 30 seconds)
+//   npm run audit:visual                  full matrix (about 1.5 minutes)
+//   npm run audit:visual -- --quick       one width/theme, 7 holdings (about 15 seconds)
 //   npm run audit:visual -- --selftest    inject known defects and prove each one is caught
 //   npm run audit:visual -- --inject=wide a normal --quick run with one defect injected (exits 1)
 //
@@ -10,10 +10,17 @@
 // AUDIT_OUT (output directory, default corr-app/visual-audit-output).
 //
 // FAILING checks (exit 1): console or page errors; the document wider than the viewport or a
-// visible element off-screen to the side; clipped or overlapping visible text; axe violations of
-// impact serious or critical (wcag2a, wcag2aa, wcag21aa, wcag22aa); at 360 px, "Share of risk" not
-// visible in the risk table. REPORT-ONLY checks never fail the run: font sizes (2.2), small tap
-// targets (5.3), whether a reload keeps the portfolio (1.5), axe moderate and minor.
+// visible element off-screen to the side; text less than 90% visible (clipped by an overflow:hidden
+// ancestor or an svg viewport; scroll containers are exempt) or overlapping; SVG text below 4.5:1
+// (3:1 large) against what is drawn behind it, which axe does not check; overlapping network
+// circles; axe violations of impact serious or critical (wcag2a, wcag2aa, wcag21aa, wcag22aa); at
+// 360 px, "Share of risk" cells missing or not visible. A state the audit means to photograph
+// (selected, out of date, loading, errors, what-if, reload) must be reached or the run fails.
+// Console errors fail everywhere except the browser's own /api failure reports in the states that
+// provoke them. REPORT-ONLY checks never fail the run but say "report: not met": font sizes (2.2),
+// tap targets (5.3), whether a reload keeps the portfolio (1.5), network legibility (link lines
+// crossing text, halo touching marks, labels reaching the group ring; becomes failing once the
+// layout is fixed in the next PR), axe moderate and minor.
 import { chromium } from 'playwright-core';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -34,9 +41,16 @@ const OUT = path.resolve(process.env.AUDIT_OUT || path.join(here, '..', 'visual-
 // Entries here are never added silently: each names a selector-free reason and is printed in
 // summary.md. The list is empty on purpose; fix the heuristic or the UI instead.
 const ALLOWLIST = [];
-// Console messages that are the browser's own report of an expected HTTP error answer, only
-// for states that provoke one on purpose (the API answers a bad portfolio with HTTP 422).
-const EXPECTED_HTTP_ERROR = /Failed to load resource: the server responded with a status of 4\d\d/;
+// A state that provokes console errors on purpose names exactly which ones to drop, never "any":
+//   network : the browser's own failure report for an /api request (the server is unreachable)
+//   http4xx : the browser's report of an HTTP 4xx answer from /api (the API refuses a bad portfolio)
+// Anything else, an application console.error or a React warning included, still fails.
+function expectedError(entry, exclude) {
+  const onApi = /\/api\//.test(entry.url || '');
+  if (exclude === 'network') return onApi && /Failed to load resource|net::ERR_/.test(entry.text);
+  if (exclude === 'http4xx') return onApi && /Failed to load resource: the server responded with a status of 4\d\d/.test(entry.text);
+  return false;
+}
 
 const WIDTHS = [360, 768, 1440];
 const THEMES = ['light', 'dark'];
@@ -64,6 +78,8 @@ function inPageChecks() {
   const res = {
     docOverflow: null, offscreen: [], clipped: [], overlaps: [], shareVisible: null,
     fontSizes: [], minFont: null, smallTargets: [], shortMainActions: [],
+    svgContrast: [], circleOverlaps: [],
+    net: { lineText: [], haloTouch: [], wideLabelRing: [] }, // report-only network legibility
   };
   const label = (el) => {
     const c = typeof el.className === 'string' ? el.className : el.className?.baseVal || '';
@@ -99,6 +115,22 @@ function inPageChecks() {
     }
     return right - left > 0.5 && bottom - top > 0.5 ? { left, right, top, bottom } : null;
   };
+  // Like visibleRect, but only ancestors that really cut content off (overflow hidden or clip, and
+  // the viewport of an inner <svg>) count. An overflow:auto or scroll container is a scroll region:
+  // text beyond its edge is reachable, so it is not "clipped".
+  const strictRect = (el, r) => {
+    let { left, right, top, bottom } = r;
+    for (let a = el.parentElement; a && a !== document.body && a !== document.documentElement; a = a.parentElement) {
+      const cs = getComputedStyle(a);
+      const cx = ['hidden', 'clip'].includes(cs.overflowX);
+      const cy = ['hidden', 'clip'].includes(cs.overflowY);
+      if (!cx && !cy) continue;
+      const ar = a.getBoundingClientRect();
+      if (cx) { left = Math.max(left, ar.left); right = Math.min(right, ar.right); }
+      if (cy) { top = Math.max(top, ar.top); bottom = Math.min(bottom, ar.bottom); }
+    }
+    return right > left && bottom > top ? { left, right, top, bottom } : null;
+  };
   const de = document.documentElement;
   if (de.scrollWidth > vw + 1 || document.body.scrollWidth > vw + 1) {
     res.docOverflow = Math.max(de.scrollWidth, document.body.scrollWidth);
@@ -127,8 +159,13 @@ function inPageChecks() {
   // Text boxes are polygons: rotated SVG labels (the heatmap's column names) have tilted boxes whose
   // axis-aligned bounds overlap even though the letters do not.
   const addBox = (el, r, text, svgScale = 1, poly = rectPoly(r)) => {
+    if (r.width <= 1 || r.height <= 1) return;
+    // Rendered text that an overflow:hidden ancestor (or an svg's own viewport) cuts off.
+    const sv = strictRect(el, r);
+    const frac = sv ? ((sv.right - sv.left) * (sv.bottom - sv.top)) / (r.width * r.height) : 0;
+    if (frac < 0.9) res.clipped.push(`"${text.trim().slice(0, 30)}" (${where(el)}) only ${Math.round(frac * 100)}% visible`);
     const v = visibleRect(el, r);
-    if (!v || r.width <= 1 || r.height <= 1) return;
+    if (!v) return;
     boxes.push({ el, ...v, poly, t: text.trim().slice(0, 30) });
     const px = Math.round(parseFloat(getComputedStyle(el).fontSize) * svgScale * 10) / 10;
     sizes.add(px);
@@ -190,6 +227,138 @@ function inPageChecks() {
     }
   }
   res.overlaps = [...new Set(res.overlaps)];
+  res.clipped = [...new Set(res.clipped)];
+
+  // ---- SVG text contrast (axe does not look at SVG text). Effective text colour, with fill alpha and
+  // every ancestor's opacity, against the colour composited from the shapes under it.
+  const parse = (s) => {
+    const m = /rgba?\(([^)]+)\)/.exec(s || '');
+    if (!m) return null;
+    const p = m[1].split(/[ ,/]+/).filter(Boolean).map(Number);
+    return [p[0], p[1], p[2], p.length > 3 ? p[3] : 1];
+  };
+  const chain = (el) => {
+    let o = 1;
+    for (let e = el; e && e.nodeType === 1; e = e.parentElement) o *= parseFloat(getComputedStyle(e).opacity);
+    return o;
+  };
+  const over = (top, bottom, a) => [0, 1, 2].map((i) => top[i] * a + bottom[i] * (1 - a));
+  const lum = (c) => {
+    const f = c.map((v) => { const x = v / 255; return x <= 0.03928 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4; });
+    return 0.2126 * f[0] + 0.7152 * f[1] + 0.0722 * f[2];
+  };
+  const ratio = (a, b) => { const l1 = lum(a); const l2 = lum(b); return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05); };
+  const SHAPES = new Set(['circle', 'rect', 'ellipse', 'path', 'polygon']);
+  const backdropAt = (x, y, self) => {
+    const layers = [];
+    for (const e of document.elementsFromPoint(x, y)) {
+      if (e === self || e.tagName.toLowerCase() === 'text' || e.closest('text')) continue;
+      const cs = getComputedStyle(e);
+      let c = null;
+      let a = 0;
+      if (e instanceof SVGElement) {
+        if (!SHAPES.has(e.tagName.toLowerCase()) || cs.fill === 'none') continue;
+        c = parse(cs.fill);
+        a = c ? c[3] * parseFloat(cs.fillOpacity) * chain(e) : 0;
+      } else {
+        c = parse(cs.backgroundColor);
+        a = c ? c[3] * chain(e) : 0;
+      }
+      if (c && a > 0) layers.push({ c, a });
+    }
+    let bg = [255, 255, 255];
+    for (const l of layers.reverse()) bg = over(l.c, bg, l.a);
+    return bg;
+  };
+  const sy = window.scrollY;
+  const seenText = new Set();
+  for (const t of document.querySelectorAll('svg text')) {
+    const txt = t.textContent.trim();
+    if (!txt || notRendered(t)) continue;
+    const r = t.getBoundingClientRect();
+    if (r.width < 2 || r.height < 2) continue;
+    // elementsFromPoint only sees the viewport: bring the text into view first.
+    if (r.bottom < 4 || r.top > window.innerHeight - 4) window.scrollTo(0, window.scrollY + r.top - window.innerHeight / 2);
+    const rr = t.getBoundingClientRect();
+    const cs = getComputedStyle(t);
+    const fill = parse(cs.fill);
+    if (!fill) continue;
+    const alpha = fill[3] * parseFloat(cs.fillOpacity) * chain(t);
+    const svg = t.ownerSVGElement;
+    const vb = svg.viewBox?.baseVal;
+    const scale = vb && vb.width ? svg.getBoundingClientRect().width / vb.width : 1;
+    const px = parseFloat(cs.fontSize) * scale;
+    const need = px >= 24 || (px >= 18.66 && parseInt(cs.fontWeight, 10) >= 700) ? 3 : 4.5;
+    let worst = Infinity;
+    for (const f of [0.2, 0.5, 0.8]) {
+      const x = rr.left + rr.width * f;
+      const y = rr.top + rr.height / 2;
+      if (x < 0 || y < 0 || x > window.innerWidth || y > window.innerHeight) continue;
+      const bg = backdropAt(x, y, t);
+      worst = Math.min(worst, ratio(over(fill, bg, alpha), bg));
+    }
+    const key = `${txt}|${Math.round(worst * 100)}`;
+    if (worst < need && !seenText.has(key)) {
+      seenText.add(key);
+      res.svgContrast.push(`"${txt.slice(0, 30)}" (${where(t)}) ${worst.toFixed(2)}:1, needs ${need}:1`);
+    }
+  }
+  window.scrollTo(0, sy);
+
+  // ---- Network geometry (circles overlapping is a failure; the rest is report-only).
+  const marks = [...document.querySelectorAll('svg.network g.net-node')].map((g) => {
+    const m = g.querySelector('circle.mark');
+    const r = m.getBoundingClientRect();
+    return { id: (g.getAttribute('aria-label') || '').split(',')[0], cx: r.left + r.width / 2, cy: r.top + r.height / 2, r: r.width / 2, sel: g.classList.contains('selected') };
+  });
+  for (let i = 0; i < marks.length; i++) for (let j = i + 1; j < marks.length; j++) {
+    const a = marks[i]; const b = marks[j];
+    if (Math.hypot(a.cx - b.cx, a.cy - b.cy) < a.r + b.r - 0.5) res.circleOverlaps.push(`${a.id} x ${b.id}`);
+  }
+  const net = document.querySelector('svg.network');
+  if (net && marks.length) {
+    // lines against text boxes and the capital/risk bars of the group headings (Liang-Barsky)
+    const targets = boxes.filter((b) => b.el.closest('svg.network')).map((b) => ({ left: b.left, right: b.right, top: b.top, bottom: b.bottom, t: b.t }));
+    for (const rc of net.querySelectorAll('.group-head rect')) {
+      const q = rc.getBoundingClientRect();
+      targets.push({ left: q.left, right: q.right, top: q.top, bottom: q.bottom, t: `bar in ${rc.closest('.group-head')?.querySelector('.group-label')?.textContent || 'group'}` });
+    }
+    const hits = (x1, y1, x2, y2, b) => {
+      let t0 = 0; let t1 = 1;
+      const dx = x2 - x1; const dy = y2 - y1;
+      for (const [p, q] of [[-dx, x1 - b.left], [dx, b.right - x1], [-dy, y1 - b.top], [dy, b.bottom - y1]]) {
+        if (p === 0) { if (q < 0) return false; } else { const r = q / p; if (p < 0) { if (r > t1) return false; if (r > t0) t0 = r; } else { if (r < t0) return false; if (r < t1) t1 = r; } }
+      }
+      return true;
+    };
+    for (const l of net.querySelectorAll('.links line')) {
+      const m = l.getScreenCTM();
+      const pt = (x, y) => [m.a * x + m.c * y + m.e, m.b * x + m.d * y + m.f];
+      const [x1, y1] = pt(l.x1.baseVal.value, l.y1.baseVal.value);
+      const [x2, y2] = pt(l.x2.baseVal.value, l.y2.baseVal.value);
+      for (const b of targets) if (hits(x1, y1, x2, y2, b)) res.net.lineText.push(`line crosses "${b.t}"`);
+    }
+    // the selection halo (focus ring, r + 4) touching another circle
+    for (const a of marks.filter((k) => k.sel)) for (const b of marks) {
+      if (b === a) continue;
+      const d = Math.hypot(a.cx - b.cx, a.cy - b.cy);
+      if (d < a.r + 4 + b.r + 0.5 && d >= a.r + b.r - 0.5) res.net.haloTouch.push(`${a.id} halo touches ${b.id}`);
+    }
+    // a label wider than its circle that reaches the group ring
+    const rings = [...net.querySelectorAll('circle.group-ring')].map((c) => { const q = c.getBoundingClientRect(); return { cx: q.left + q.width / 2, cy: q.top + q.height / 2, r: q.width / 2 }; });
+    [...net.querySelectorAll('.net-labels .net-label')].forEach((g, i) => {
+      const t = g.querySelector('text.node-label');
+      const m = marks[i];
+      if (!t || !m) return;
+      const q = t.getBoundingClientRect();
+      if (q.width <= 2 * m.r) return;
+      const ring = rings.find((rg) => Math.hypot(rg.cx - m.cx, rg.cy - m.cy) < rg.r);
+      if (!ring) return;
+      const far = Math.max(...[[q.left, q.top], [q.right, q.top], [q.left, q.bottom], [q.right, q.bottom]].map(([x, y]) => Math.hypot(x - ring.cx, y - ring.cy)));
+      if (far > ring.r - 1) res.net.wideLabelRing.push(`${t.textContent} label reaches the group ring`);
+    });
+    for (const k of Object.keys(res.net)) res.net[k] = [...new Set(res.net[k])];
+  }
   // Report-only: tap targets, and main actions on phones.
   const controls = 'button, a[href], input:not([type=hidden]), select, textarea, summary, [role=button]';
   for (const el of document.querySelectorAll(controls)) {
@@ -239,16 +408,37 @@ async function launch() {
   browser = await chromium.launch(opts);
 }
 
-async function newPage(width, theme, { block } = {}) {
+async function newPage(width, theme, { block, exclude } = {}) {
   const ctx = await browser.newContext({
     viewport: { width, height: 900 }, colorScheme: theme, reducedMotion: 'reduce', deviceScaleFactor: 1,
   });
   const page = await ctx.newPage();
   page.bucket = [];
-  page.on('console', (m) => { if (m.type() === 'error') page.bucket.push(m.text()); });
-  page.on('pageerror', (e) => page.bucket.push(`pageerror: ${e.message}`));
+  page.exclude = exclude || null;
+  page.on('console', (m) => { if (m.type() === 'error') page.bucket.push({ text: m.text(), url: m.location().url }); });
+  page.on('pageerror', (e) => page.bucket.push({ text: `pageerror: ${e.message}`, url: '' }));
   if (block) await page.route('**/api/**', (r) => r.abort());
   return page;
+}
+
+const unexpectedErrors = (page) => page.bucket.splice(0).filter((e) => !expectedError(e, page.exclude));
+
+// End of a scenario: give late console errors a moment to arrive, then attribute them to it.
+async function finish(page, name) {
+  await page.waitForTimeout(400);
+  for (const e of unexpectedErrors(page)) failures.push(`${name}: console/page error after the last snapshot: ${e.text.slice(0, 160)}`);
+  await page.context().close();
+}
+
+// A state the audit meant to photograph must really have been reached.
+function reached(name, ok, what) {
+  if (!ok) failures.push(`${name}: state not reached: ${what}`);
+  return ok;
+}
+
+// Run one scenario; one that cannot be set up is a failure, not a crash of the whole audit.
+async function step(name, fn) {
+  try { await fn(); } catch (e) { failures.push(`${name}: state not reached: ${String(e.message).split('\n')[0]}`); }
 }
 
 async function emptyRowCount(page) {
@@ -289,12 +479,10 @@ async function settle(page) {
 }
 
 // One measured snapshot: layout checks, axe, screenshot, console errors seen since the last one.
-async function capture(page, meta, { expectHttpErrors = false, expectAllErrors = false, full = false, shot = null } = {}) {
+async function capture(page, meta, { full = false, shot = null } = {}) {
   const dom = await page.evaluate(inPageChecks);
   const axe = await axeRun(page);
-  let errors = page.bucket.splice(0);
-  if (expectAllErrors) errors = errors.filter((e) => e.startsWith('pageerror:'));
-  else if (expectHttpErrors) errors = errors.filter((e) => !EXPECTED_HTTP_ERROR.test(e));
+  const errors = unexpectedErrors(page);
   const id = `${meta.width}-${meta.theme}-${meta.holdings ?? 0}h-${meta.state}`;
   const file = `${id}.png`;
   if (shot !== false) await (shot ? shot.screenshot({ path: path.join(OUT, file) }) : page.screenshot({ path: path.join(OUT, file), fullPage: full }));
@@ -303,13 +491,17 @@ async function capture(page, meta, { expectHttpErrors = false, expectAllErrors =
   for (const o of dom.offscreen.slice(0, 5)) fail.push(`off-screen: ${o}`);
   for (const o of dom.clipped.slice(0, 5)) fail.push(`clipped text: ${o}`);
   for (const o of dom.overlaps.slice(0, 5)) fail.push(`overlapping text: ${o}`);
+  for (const o of dom.svgContrast.slice(0, 5)) fail.push(`low-contrast svg text: ${o}`);
+  for (const o of dom.circleOverlaps.slice(0, 5)) fail.push(`overlapping circles: ${o}`);
   for (const v of axe.filter((x) => ['serious', 'critical'].includes(x.impact))) {
     fail.push(`axe ${v.impact} ${v.id} (${v.n}): ${v.nodes.join(' | ')}`);
   }
-  for (const e of errors.slice(0, 5)) fail.push(`console/page error: ${e.slice(0, 160)}`);
-  if (meta.width === 360 && meta.state === 'analyzed' && dom.shareVisible === false) fail.push('"Share of risk" is not visible in the risk table at 360 px');
+  for (const e of errors.slice(0, 5)) fail.push(`console/page error: ${e.text.slice(0, 160)}`);
+  if (meta.width === 360 && meta.state === 'analyzed' && dom.shareVisible !== true) {
+    fail.push(dom.shareVisible === null ? 'no "Share of risk" cells found in the risk table at 360 px' : '"Share of risk" is not visible in the risk table at 360 px');
+  }
   const snap = {
-    id, ...meta, file, fail, dom: { fontSizes: dom.fontSizes, minFont: dom.minFont, smallTargets: dom.smallTargets, shortMainActions: dom.shortMainActions, shareVisible: dom.shareVisible },
+    id, ...meta, file, fail, dom: { fontSizes: dom.fontSizes, minFont: dom.minFont, smallTargets: dom.smallTargets, shortMainActions: dom.shortMainActions, shareVisible: dom.shareVisible, net: dom.net },
     axeMinor: axe.filter((x) => !['serious', 'critical'].includes(x.impact)).map((x) => `${x.id} (${x.impact}, ${x.n})`),
   };
   snapshots.push(snap);
@@ -320,6 +512,7 @@ async function capture(page, meta, { expectHttpErrors = false, expectAllErrors =
 
 // ---------------------------------------------------------------- scenarios
 async function analyzedMatrix(width, theme, holdings, { extras }) {
+  const name = `${width}-${theme}-${holdings}h`;
   const page = await newPage(width, theme);
   await fillPortfolio(page, PORTFOLIOS[holdings]);
   await analyze(page);
@@ -331,74 +524,81 @@ async function analyzedMatrix(width, theme, holdings, { extras }) {
     await page.locator(`svg.network g.net-node[aria-label^="${first},"]`).focus();
     await page.keyboard.press('Enter');
     await settle(page);
+    reached(name, (await page.locator('svg.network g.net-node.selected').count()) === 1, 'a holding is selected in the network');
     const net = page.locator('section', { has: page.locator('#net-h') });
     await capture(page, { ...meta, state: 'selected' }, { shot: net });
   }
-  await page.context().close();
+  await finish(page, name);
 }
 
 async function stateScenarios(width, theme) {
   const holdings = 7;
   const base = { width, theme, holdings };
+  const tag = (s) => `${width}-${theme}-${s}`;
   // 4.1 empty landing
-  {
+  await step(tag('empty'), async () => {
     const page = await newPage(width, theme);
     await page.goto(BASE_URL);
     await page.getByLabel('Ticker 1', { exact: true }).waitFor();
     await page.waitForTimeout(400);
     await capture(page, { ...base, holdings: 0, state: 'empty' }, { full: true });
-    await page.context().close();
-  }
+    await finish(page, tag('empty'));
+  });
   // 4.1 loading: the analysis request is held open while we look.
-  {
+  await step(tag('loading'), async () => {
     const page = await newPage(width, theme);
     await fillPortfolio(page, PORTFOLIOS[holdings]);
     let release;
     const gate = new Promise((r) => { release = r; });
     await page.route('**/api/portfolio/analyze', async (route) => { await gate; await route.continue(); });
     await page.getByRole('button', { name: 'Analyze risk' }).click();
-    await page.getByRole('button', { name: 'Analyzing…' }).waitFor();
+    const busy = page.getByRole('button', { name: 'Analyzing…' });
+    await busy.waitFor({ timeout: 10000 });
+    reached(tag('loading'), await busy.isDisabled(), 'the button reads "Analyzing…" and is disabled while the request is held');
     await page.waitForTimeout(300);
     await capture(page, { ...base, state: 'loading' }, { full: true });
     release();
     await page.getByRole('heading', { name: 'Where the risk comes from' }).waitFor({ timeout: 60000 });
-    await page.context().close();
-  }
-  // 4.1 server unreachable: every /api call is aborted. The browser's own console errors for the
-  // refused requests are expected here and only here; uncaught page errors still fail.
-  {
-    const page = await newPage(width, theme, { block: true });
+    await finish(page, tag('loading'));
+  });
+  // 4.1 server unreachable: every /api call is aborted. Only the browser's own failure reports for
+  // those /api requests are expected here; an application console.error still fails.
+  await step(tag('server-unreachable'), async () => {
+    const page = await newPage(width, theme, { block: true, exclude: 'network' });
     await fillPortfolio(page, PORTFOLIOS[holdings]);
     await page.getByRole('button', { name: 'Analyze risk' }).click();
-    await page.getByRole('alert').first().waitFor({ timeout: 30000 });
+    await page.getByRole('alert').filter({ hasText: 'Cannot reach the analysis server' }).first().waitFor({ timeout: 30000 });
     await page.waitForTimeout(300);
-    await capture(page, { ...base, state: 'server-unreachable' }, { expectAllErrors: true, full: true });
-    await page.context().close();
-  }
+    await capture(page, { ...base, state: 'server-unreachable' }, { full: true });
+    await finish(page, tag('server-unreachable'));
+  });
   // 4.1 ticker errors: an unknown symbol, a too-new fund and a euro fund.
-  {
-    const page = await newPage(width, theme);
+  await step(tag('ticker-errors'), async () => {
+    const page = await newPage(width, theme, { exclude: 'http4xx' });
     await fillPortfolio(page, ['DEMO-BROAD', 'NOSUCHTICKER', 'DEMO-NEWFUND', 'DEMO-EURO']);
     await page.getByLabel('Ticker 4', { exact: true }).blur();
     await page.waitForTimeout(1200);
     await page.getByRole('button', { name: 'Analyze risk' }).click();
-    await page.getByRole('alert').first().waitFor({ timeout: 30000 });
+    const alert = page.getByRole('alert').filter({ hasText: 'NOSUCHTICKER' }).first();
+    await alert.waitFor({ timeout: 30000 });
+    reached(tag('ticker-errors'), /DEMO-NEWFUND/.test(await alert.textContent()), 'the error names NOSUCHTICKER and DEMO-NEWFUND');
     await page.waitForTimeout(300);
-    await capture(page, { ...base, holdings: 4, state: 'ticker-errors' }, { expectHttpErrors: true, full: true });
-    await page.context().close();
-  }
+    await capture(page, { ...base, holdings: 4, state: 'ticker-errors' }, { full: true });
+    await finish(page, tag('ticker-errors'));
+  });
   // 4.5 main path: enter, analyze, out of date, what-if, reload.
-  {
+  await step(tag('main-path'), async () => {
     const page = await newPage(width, theme);
     await fillPortfolio(page, PORTFOLIOS[holdings]);
     await analyze(page);
     // out of date: change an input after the analysis.
     await page.getByLabel('Weight for DEMO-BROAD (%)', { exact: true }).fill('10');
     await page.waitForTimeout(400);
+    reached(tag('out-of-date'), (await page.locator('.results.is-stale').count()) === 1 && (await page.locator('.banner.stale').count()) > 0, 'results are marked out of date, with the stale banner');
     await capture(page, { ...base, state: 'out-of-date' }, { full: true });
     await page.getByRole('button', { name: 'Equal weight' }).click();
     await page.getByRole('button', { name: /Re-analyze|Analyze risk/ }).click();
-    await page.getByText('Where the risk comes from').waitFor();
+    await page.waitForFunction(() => !document.querySelector('.results.is-stale') && document.querySelector('#risk-h'), null, { timeout: 60000 });
     await settle(page);
     // what-if: add a ticker, then move 10 points from DEMO-BROAD to it.
     const wi = page.locator('section', { has: page.locator('#whatif-h') });
@@ -410,11 +610,13 @@ async function stateScenarios(width, theme) {
     await wi.getByLabel('Scenario weight for DEMO-CLOUD (%)').fill('10');
     await page.waitForFunction(() => document.querySelector('#whatif-h')?.closest('section')?.textContent.includes('→'), null, { timeout: 15000 });
     await page.waitForTimeout(1500);
+    reached(tag('what-if'), (await wi.getByLabel('Scenario weight for DEMO-CLOUD (%)').count()) === 1, 'the added ticker has a row in the what-if table');
     await capture(page, { ...base, holdings: 8, state: 'what-if' }, { full: true });
     // reload: does the portfolio survive? (1.5, report only)
     await page.reload();
     await page.getByLabel('Ticker 1', { exact: true }).waitFor();
     await page.waitForTimeout(600);
+    reached(tag('after-reload'), await page.evaluate(() => performance.getEntriesByType('navigation')[0]?.type === 'reload'), 'the page was reloaded');
     const kept = await page.evaluate(() => {
       const inputs = [...document.querySelectorAll('input[aria-label^="Ticker "]')].filter((i) => /^Ticker \d+$/.test(i.getAttribute('aria-label')));
       return { tickers: inputs.map((i) => i.value).filter(Boolean).length, results: !!document.querySelector('#risk-h') };
@@ -422,15 +624,15 @@ async function stateScenarios(width, theme) {
     reload.kept = kept.tickers >= PORTFOLIOS[holdings].length;
     reload.detail = `${kept.tickers} of ${PORTFOLIOS[holdings].length} tickers present after reload, results ${kept.results ? 'shown' : 'not shown'}`;
     await capture(page, { ...base, holdings: 0, state: 'after-reload' }, { full: true });
-    await page.context().close();
-  }
+    await finish(page, tag('main-path'));
+  });
 }
 const reload = { kept: null, detail: '' };
 
 // ---------------------------------------------------------------- self-test: known defects
 const DEFECTS = {
   wide: {
-    expect: (s) => s.fail.some((f) => f.startsWith('document is ')),
+    expect: (s) => s.fail.some((f) => f.includes('document is ')),
     js: () => { const d = document.createElement('div'); d.textContent = 'injected wide element'; d.style.cssText = 'width:500px;height:20px;background:#fc0'; document.querySelector('.app').appendChild(d); },
   },
   overlap: {
@@ -446,19 +648,73 @@ const DEFECTS = {
     expect: (s) => s.fail.some((f) => f.startsWith('clipped text')),
     js: () => { const d = document.createElement('div'); d.textContent = 'A label that is far too long for its box'; d.style.cssText = 'width:40px;overflow:hidden;white-space:nowrap'; document.querySelector('.app').appendChild(d); },
   },
+  nestedclip: {
+    // The text sits in a nested span; only an ancestor has overflow:hidden.
+    expect: (s) => s.fail.some((f) => f.startsWith('clipped text') && f.includes('% visible')),
+    js: () => {
+      const d = document.createElement('div');
+      d.style.cssText = 'width:60px;overflow:hidden';
+      d.innerHTML = '<div><span style="white-space:nowrap">A long label in a nested span</span></div>';
+      document.querySelector('.app').appendChild(d);
+    },
+  },
+  svgclip: {
+    expect: (s) => s.fail.some((f) => f.startsWith('clipped text') && f.includes('% visible')),
+    js: () => {
+      const w = document.createElement('div');
+      w.innerHTML = '<svg width="200" height="40" style="display:block"><text x="-60" y="25" font-size="14" fill="#111">LONG SVG LABEL THAT STARTS LEFT OF THE VIEWPORT</text></svg>';
+      document.querySelector('.app').appendChild(w);
+    },
+  },
+  lowcontrast: {
+    expect: (s) => s.fail.some((f) => f.startsWith('low-contrast svg text')),
+    js: () => {
+      const w = document.createElement('div');
+      w.style.cssText = 'background:#fff';
+      w.innerHTML = '<svg width="200" height="40" style="display:block"><text x="4" y="25" font-size="14" fill="#ddd">Faint label</text></svg>';
+      document.querySelector('.app').appendChild(w);
+    },
+  },
+  circles: {
+    expect: (s) => s.fail.some((f) => f.startsWith('overlapping circles')),
+    js: () => {
+      const g = document.querySelectorAll('svg.network g.net-node');
+      g[1].setAttribute('transform', g[0].getAttribute('transform'));
+    },
+  },
+  consoleerror: {
+    // An application error must still fail in the state that excludes browser network failures.
+    setup: 'unreachable',
+    expect: (s) => s.fail.some((f) => f.startsWith('console/page error') && f.includes('app exploded')),
+    js: () => { console.error('app exploded'); },
+  },
   noname: {
     expect: (s) => s.fail.some((f) => f.includes('button-name')),
     js: () => { const b = document.createElement('button'); b.style.cssText = 'width:40px;height:40px'; document.querySelector('.app').appendChild(b); },
   },
 };
 
+// A page in the state a defect is injected into: analyzed (default) or server-unreachable.
+async function pageFor(defect) {
+  if (defect.setup === 'unreachable') {
+    const page = await newPage(360, 'light', { block: true, exclude: 'network' });
+    await fillPortfolio(page, PORTFOLIOS[7]);
+    await page.getByRole('button', { name: 'Analyze risk' }).click();
+    await page.getByRole('alert').filter({ hasText: 'Cannot reach the analysis server' }).first().waitFor({ timeout: 30000 });
+    return { page, state: 'server-unreachable' };
+  }
+  const page = await newPage(360, 'light');
+  await fillPortfolio(page, PORTFOLIOS[7]);
+  await analyze(page);
+  return { page, state: 'analyzed' };
+}
+
 async function selftest() {
   let missed = 0;
   for (const [name, d] of Object.entries(DEFECTS)) {
-    const page = await newPage(360, 'light');
-    await fillPortfolio(page, PORTFOLIOS[7]);
-    await analyze(page);
+    const { page } = await pageFor(d);
     await page.evaluate(d.js);
+    await page.waitForTimeout(150);
     const before = failures.length;
     const snap = await capture(page, { width: 360, theme: 'light', holdings: 7, state: `selftest-${name}` }, { shot: false });
     const caught = d.expect(snap);
@@ -472,6 +728,7 @@ async function selftest() {
 
 // ---------------------------------------------------------------- summary
 function status(ok) { return ok ? 'PASS' : 'FAIL'; }
+function report(met) { return met ? 'report: met' : 'report: not met'; }
 
 function writeSummary(elapsedS) {
   const by = (pred) => snapshots.filter(pred);
@@ -494,26 +751,37 @@ function writeSummary(elapsedS) {
   const axeMinor = new Map();
   for (const s of snapshots) for (const m of s.axeMinor) axeMinor.set(m, (axeMinor.get(m) || 0) + 1);
   const states = [...new Set(snapshots.map((s) => s.state))];
-  const stateOk = (n) => snapshots.some((s) => s.state === n) && failing((s) => s.state === n).length === 0;
+  const notReached = (n) => failures.some((f) => f.includes('state not reached') && f.includes(n));
+  const stateOk = (n) => snapshots.some((s) => s.state === n) && failing((s) => s.state === n).length === 0 && !notReached(n);
+  const net = { lineText: 0, haloTouch: 0, wideLabelRing: 0 };
+  const netWorst = [];
+  for (const s of snapshots) {
+    if (!s.dom.net) continue;
+    for (const k of Object.keys(net)) net[k] += s.dom.net[k].length;
+    if (s.dom.net.lineText.length) netWorst.push({ id: s.id, n: s.dom.net.lineText.length, ex: s.dom.net.lineText.slice(0, 2).join('; ') });
+  }
+  netWorst.sort((a, b) => b.n - a.n);
   const layoutFail = (pred) => failing((s) => pred(s) && s.fail.some((f) => /off-screen|document is|clipped|overlapping|Share of risk/.test(f)));
   const lines = [];
   lines.push('# Visual audit', '');
   lines.push(`Overall: **${failures.length ? 'FAIL' : 'PASS'}** (${snapshots.length} snapshots, ${failures.length} failing findings, ${elapsedS}s). Base URL ${BASE_URL}`, '');
   lines.push('| Standard | Status | Detail |', '|---|---|---|');
   const w360 = by(at360);
-  lines.push(`| 5.1 No sideways scroll at 360 px; share of risk visible | ${status(w360.length > 0 && layoutFail(at360).length === 0)} | ${w360.length} snapshots at 360 px; document never wider than the viewport, no element off-screen, "Share of risk" visible: ${w360.some((s) => s.dom.shareVisible === false) ? 'NO' : 'yes'} |`);
+  lines.push(`| 5.1 No sideways scroll at 360 px; share of risk visible | ${status(w360.length > 0 && layoutFail(at360).length === 0)} | ${w360.length} snapshots at 360 px; document never wider than the viewport, no element off-screen, "Share of risk" cells found and visible in every analyzed snapshot: ${w360.filter((s) => s.state === 'analyzed').every((s) => s.dom.shareVisible === true) ? 'yes' : 'NO'} |`);
   const axeFail = snapshots.filter((s) => s.fail.some((f) => f.startsWith('axe ')));
-  lines.push(`| 5.2 WCAG 2.2 AA (axe) | ${status(axeFail.length === 0)} | serious/critical violations: ${axeFail.length} snapshots affected; moderate/minor (report): ${[...axeMinor.entries()].map(([k, v]) => `${k} in ${v}`).join(', ') || 'none'} |`);
-  lines.push(`| 2.2 At most six text sizes, none under 12 px | report | ${sizeList.length} distinct sizes across all screens (${sizeList.join(', ')} px), at most ${perPageMax} on one screen; smallest ${Number.isFinite(minFont) ? minFont : 'n/a'} px |`);
-  lines.push(`| 5.3 Tap targets 24x24, main actions 44 px tall on phones | report | ${small.size} control kinds under 24x24${small.size ? ': ' + [...small.keys()].slice(0, 6).join('; ') : ''}; main actions under 44 px at phone widths: ${short.size ? [...short.keys()].join('; ') : 'none'} |`);
-  lines.push(`| 1.5 Reload keeps the portfolio | report | ${reload.kept === null ? 'not run' : reload.kept ? 'kept' : 'NOT kept'}: ${reload.detail} |`);
-  lines.push(`| 4.1 Empty, loading, error, out-of-date states | ${status(['empty', 'loading', 'server-unreachable', 'ticker-errors', 'out-of-date'].every(stateOk))} | captured and clean: ${['empty', 'loading', 'server-unreachable', 'ticker-errors', 'out-of-date'].map((n) => `${n}${stateOk(n) ? '' : ' (missing or failing)'}`).join(', ')}. The design itself is judged from the screenshots. |`);
+  const svgFail = snapshots.filter((s) => s.fail.some((f) => f.startsWith('low-contrast svg text')));
+  lines.push(`| 5.2 WCAG 2.2 AA (axe, plus an SVG text contrast check axe lacks) | ${status(axeFail.length === 0 && svgFail.length === 0)} | serious/critical violations: ${axeFail.length} snapshots affected; SVG text under 4.5:1 (3:1 large): ${svgFail.length} snapshots; moderate/minor (report): ${[...axeMinor.entries()].map(([k, v]) => `${k} in ${v}`).join(', ') || 'none'} |`);
+  lines.push(`| 2.2 At most six text sizes, none under 12 px | ${report(perPageMax <= 6 && minFont >= 12)} | ${sizeList.length} distinct sizes across all screens (${sizeList.join(', ')} px), at most ${perPageMax} on one screen; smallest ${Number.isFinite(minFont) ? minFont : 'n/a'} px |`);
+  lines.push(`| 5.3 Tap targets 24x24, main actions 44 px tall on phones | ${report(small.size === 0 && short.size === 0)} | ${small.size} control kinds under 24x24${small.size ? ': ' + [...small.keys()].slice(0, 6).join('; ') : ''}; main actions under 44 px at phone widths: ${short.size ? [...short.keys()].join('; ') : 'none'} |`);
+  lines.push(`| 1.5 Reload keeps the portfolio | ${reload.kept === null ? 'report: not run' : report(reload.kept)} | ${reload.kept === null ? 'not run' : reload.kept ? 'kept' : 'NOT kept'}: ${reload.detail} |`);
+  lines.push(`| Network legibility (adjacent to 2.6 and 5.2) | ${report(net.lineText + net.haloTouch + net.wideLabelRing === 0)} | report only until the network layout is fixed (next PR), then it becomes a failing check. Link segments crossing text or group-heading bars: ${net.lineText} across ${netWorst.length} snapshots; selection halo touching another circle: ${net.haloTouch}; labels wider than their circle reaching the group ring: ${net.wideLabelRing}. Worst: ${netWorst.slice(0, 3).map((w) => `${w.id} ${w.n} (${w.ex})`).join(' ; ') || 'none'}. Circles overlapping each other already fails (5.2 row). |`);
+  lines.push(`| 4.1 Empty, loading, error, out-of-date states | ${status(['empty', 'loading', 'server-unreachable', 'ticker-errors', 'out-of-date'].every(stateOk))} | each confirmed reached, then clean: ${['empty', 'loading', 'server-unreachable', 'ticker-errors', 'out-of-date'].map((n) => `${n}${stateOk(n) ? '' : ' (missing or failing)'}`).join(', ')}. The design itself is judged from the screenshots. |`);
   lines.push(`| 4.5 Real-browser main path | ${status(['analyzed', 'out-of-date', 'what-if', 'after-reload'].every((n) => snapshots.some((s) => s.state === n)) && failures.length === 0)} | enter, analyze, out-of-date, what-if, reload ran in Chrome |`, '');
   lines.push('## Coverage', '');
   lines.push(`- Widths ${[...new Set(snapshots.map((s) => s.width))].join(', ')} px; themes ${[...new Set(snapshots.map((s) => s.theme))].join(', ')}; holdings in analyzed state: ${[...new Set(by((s) => s.state === 'analyzed').map((s) => s.holdings))].join(', ')}.`);
   lines.push(`- States: ${states.join(', ')}.`);
   lines.push(`- Allowlist: ${ALLOWLIST.length ? ALLOWLIST.map((a) => `${a.selector}: ${a.reason}`).join('; ') : 'none'}.`);
-  lines.push(`- Expected console errors excluded: server-unreachable state (all browser network errors), ticker-errors state (HTTP 4xx from the API), nowhere else.`, '');
+  lines.push(`- Expected console errors excluded: server-unreachable state, only the browser's failure reports for /api requests; ticker-errors state, only HTTP 4xx reports for /api requests; an application console.error fails everywhere.`, '');
   if (failures.length) { lines.push('## Failing findings', '', ...failures.slice(0, 60).map((f) => `- ${f}`), ''); }
   lines.push('## Snapshots', '', '| id | result | file |', '|---|---|---|');
   for (const s of snapshots) lines.push(`| ${s.id} | ${s.fail.length ? 'FAIL' : 'ok'} | ${s.file} |`);
@@ -534,11 +802,10 @@ try {
   if (INJECT) {
     const d = DEFECTS[INJECT];
     if (!d) throw new Error(`unknown --inject=${INJECT}; use ${Object.keys(DEFECTS).join(', ')}`);
-    const page = await newPage(360, 'light');
-    await fillPortfolio(page, PORTFOLIOS[7]);
-    await analyze(page);
+    const { page, state } = await pageFor(d);
     await page.evaluate(d.js);
-    await capture(page, { width: 360, theme: 'light', holdings: 7, state: 'analyzed' }, { full: true });
+    await page.waitForTimeout(150);
+    await capture(page, { width: 360, theme: 'light', holdings: 7, state }, { full: true });
   } else if (QUICK) {
     await analyzedMatrix(360, 'light', 7, { extras: true });
     await stateScenarios(360, 'light');

@@ -87,13 +87,30 @@ reload. Motion is reduced. A full run takes about 1.5 minutes; `-- --quick` runs
 (about 15 seconds).
 
 Failing checks (exit code 1): console or page errors, a document wider than the viewport or a
-visible element off-screen sideways, clipped or overlapping visible text, axe violations of impact
-serious or critical (wcag2a, wcag2aa, wcag21aa, wcag22aa), and "Share of risk" not visible at
-360 px. Report-only checks (never fail): text sizes (standard 2.2), small tap targets and main
-actions under 44 px on phones (5.3), whether a reload keeps the portfolio (1.5), axe moderate and
-minor. Text that is not rendered (closed `<details>`, visually hidden, clipped away) is ignored;
-overlap needs most of the smaller text box covered, and rotated SVG labels are compared by their
-real tilted boxes. There is no allowlist; if one is ever added it is printed in `summary.md`.
+visible element off-screen sideways, text less than 90% visible (clipped by an `overflow:hidden`
+ancestor or an SVG viewport; scrolling regions such as the heatmap are exempt) or overlapping, SVG
+text below 4.5:1 (3:1 for large text) against what is drawn behind it (axe skips SVG text),
+network circles overlapping each other, axe violations of impact serious or critical (wcag2a,
+wcag2aa, wcag21aa, wcag22aa), and "Share of risk" cells missing or not visible at 360 px. Each
+state the audit photographs (selected, out of date, loading, errors, what-if, reload) must really
+be reached, or the run fails. Console errors fail everywhere except the browser's own failure
+reports for `/api` requests in the server-unreachable state and HTTP 4xx reports for `/api` in the
+ticker-errors state; an application `console.error` still fails there.
+
+Report-only checks (never fail, shown as "report: not met" in `summary.md` when the standard is
+violated): text sizes (2.2), small tap targets and main actions under 44 px on phones (5.3),
+whether a reload keeps the portfolio (1.5), axe moderate and minor, and network legibility: link
+lines crossing text or group-heading bars, the selection halo touching another circle, labels wider
+than their circle reaching the group ring. The network layout itself is fixed in the next PR; the
+network legibility check becomes a failing check then. Text that is not rendered (closed
+`<details>`, visually hidden) is ignored; overlap needs most of the smaller text box covered, and
+rotated SVG labels are compared by their real tilted boxes. There is no allowlist; if one is ever
+added it is printed in `summary.md`.
+
+`-- --selftest` injects known defects (wide element, overlapping text, clipped text, nested clipped
+text, clipped SVG text, low-contrast SVG text, overlapping circles, an application console error in
+the server-unreachable state, an unnamed button) and exits 1 unless each is caught;
+`-- --inject=<name>` runs one of them as a normal run, which must exit 1.
 
 Output goes to `corr-app/visual-audit-output/` (git-ignored): one PNG per snapshot,
 `report.json`, and `summary.md` keyed by standard number.

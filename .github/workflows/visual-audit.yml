@@ -5,6 +5,8 @@ on:
   push:
     branches: [master]
     paths: ["corr-app/**", "backend/**", ".github/workflows/visual-audit.yml"]
+permissions:
+  contents: read
 jobs:
   audit:
     runs-on: ubuntu-latest
