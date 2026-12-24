@@ -1166,6 +1166,14 @@ thead th {
   fill: var(--text-primary);
 }
 
+/* Out of date: the circles are dimmed to 0.45, so a label's own ink (white or near-black, chosen for a
+   full-strength circle) no longer contrasts with what is behind it. Use the page text colour, which
+   contrasts with the page and, in the dimmed circle's blend with it, in both themes. */
+.results.is-stale .network .net-label .node-label.inside,
+.results.is-stale .network .net-label .link-value.inside {
+  fill: var(--text-primary);
+}
+
 .net-status {
   display: flex;
   gap: 12px;
