@@ -11,3 +11,6 @@ research/.cache/
 # Frontend
 node_modules/
 corr-app/dist/
+
+# Visual audit output
+corr-app/visual-audit-output/
