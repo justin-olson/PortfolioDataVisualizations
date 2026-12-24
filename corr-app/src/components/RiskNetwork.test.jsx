@@ -583,6 +583,79 @@ describe('RiskNetwork', () => {
     }
   });
 
+  it('a drag over a pinned holding that is cancelled ends clear of it; the other stays', async () => {
+    motion(true);
+    const rect = stubRect();
+    try {
+      const props = dragProps();
+      const { container } = render(<RiskNetwork {...props} selected={null} />);
+      drag(container, 'T07', 14, 9);
+      await pinnedNow();
+      const [tx, ty] = at(container, 'T07');
+      const [bx, by] = at(container, 'T08');
+      const svg = container.querySelector('svg.network[role="group"]');
+      fireEvent.pointerDown(nodeIn(container)('T08'), { button: 0, clientX: bx, clientY: by });
+      fireEvent.pointerMove(svg, { clientX: tx + 2, clientY: ty });
+      fireEvent.pointerCancel(nodeIn(container)('T08'));
+      await waitFor(() => expect(at(container, 'T08')).not.toEqual([bx, by]));
+      expectNoOverlap(container, ['T07', 'T08']);
+      const [tx2, ty2] = at(container, 'T07');
+      expect(tx2).toBeCloseTo(tx, 3);
+      expect(ty2).toBeCloseTo(ty, 3);
+    } finally {
+      rect.mockRestore();
+    }
+  });
+
+  it('a cancelled click without movement neither selects nor pins', () => {
+    motion(true);
+    const rect = stubRect();
+    try {
+      const onSelect = vi.fn();
+      const props = { ...dragProps(), onSelect };
+      const { container } = render(<RiskNetwork {...props} selected={null} />);
+      const [x, y] = at(container, 'T07');
+      fireEvent.pointerDown(nodeIn(container)('T07'), { button: 0, clientX: x, clientY: y });
+      fireEvent.pointerCancel(nodeIn(container)('T07'));
+      expect(onSelect).not.toHaveBeenCalled();
+      expect(resetBtn()).toBeDisabled();
+    } finally {
+      rect.mockRestore();
+    }
+  });
+
+  it('a holding dropped on one pinned against a cell wall still ends clear of it, inside its cell', async () => {
+    motion(true);
+    const rect = stubRect();
+    try {
+      const props = dragProps();
+      const { container } = render(<RiskNetwork {...props} selected={null} />);
+      const plain = plainLayout(props).nodes;
+      const a = plain.find((n) => n.id === 'T08'); // the larger circle: its wall margin is larger
+      const b = plain.find((n) => n.id === 'T07');
+      // Pin T08 3 px from the left wall of its cell.
+      const [x7, y7] = at(container, 'T08');
+      drag(container, 'T08', a.bx0 + 3 - x7, a.by0 + 20 - y7);
+      await pinnedNow();
+      const [tx, ty] = at(container, 'T08');
+      const [bx, by] = at(container, 'T07');
+      // Drop T07 just left of it: the push away points into the wall.
+      drag(container, 'T07', tx - 2 - bx, ty - by);
+      await waitFor(() => expect(at(container, 'T07')).not.toEqual([bx, by]));
+      expectNoOverlap(container, ['T07', 'T08']);
+      const [x8, y8] = at(container, 'T07');
+      expect(x8).toBeGreaterThanOrEqual(b.bx0 - 1e-6);
+      expect(x8).toBeLessThanOrEqual(b.bx1 + 1e-6);
+      expect(y8).toBeGreaterThanOrEqual(b.by0 - 1e-6);
+      expect(y8).toBeLessThanOrEqual(b.by1 + 1e-6);
+      const [tx2, ty2] = at(container, 'T08');
+      expect(tx2).toBeCloseTo(tx, 3);
+      expect(ty2).toBeCloseTo(ty, 3);
+    } finally {
+      rect.mockRestore();
+    }
+  });
+
   it('keeps pins across a re-render with the same analysis but clears them for a new one', async () => {
     motion(true);
     const rect = stubRect();

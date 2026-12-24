@@ -577,6 +577,9 @@ export default function RiskNetwork({ symbols, correlation, reason, block, selec
   // nearest clear spot; the other stays where the user put it.
   function clearOfPinned(n) {
     const others = nodes.filter((o) => o !== n && o.cell === n.cell && o.fx != null);
+    const drop = [n.fx, n.fy];
+    const clamp = (x, y) => [Math.max(n.bx0, Math.min(n.bx1, x)), Math.max(n.by0, Math.min(n.by1, y))];
+    const clearAt = (x, y) => others.every((o) => Math.hypot(x - o.fx, y - o.fy) >= n.foot + o.foot - 0.01);
     for (let pass = 0; pass < 10; pass += 1) {
       let moved = false;
       for (const o of others) {
@@ -596,26 +599,48 @@ export default function RiskNetwork({ symbols, correlation, reason, block, selec
       }
       if (!moved) break;
     }
+    if (!clearAt(n.fx, n.fy)) {
+      // A cell wall can push the spot back into an obstacle. Try spots all around each
+      // obstacle (fixed angular steps, clamped) and take the one nearest the drop that is
+      // clear of every pinned holding. If none exists the cell is too cramped: keep the
+      // best effort and leave the rest to settle().
+      let best = null;
+      for (const o of others) {
+        for (let k = 0; k < 24; k += 1) {
+          const a = (k * Math.PI) / 12;
+          const need = n.foot + o.foot;
+          const [x, y] = clamp(o.fx + Math.cos(a) * need, o.fy + Math.sin(a) * need);
+          if (!clearAt(x, y)) continue;
+          const d = Math.hypot(x - drop[0], y - drop[1]);
+          if (!best || d < best.d - 1e-9) best = { x, y, d };
+        }
+      }
+      if (best) [n.fx, n.fy] = [best.x, best.y];
+    }
     n.x = n.fx;
     n.y = n.fy;
   }
 
-  function cancelDrag() {
-    dragRef.current = null;
-  }
-
-  function onPointerUp(id) {
+  // End of a drag, by release or by cancel: a moved holding is pinned where it was
+  // dropped (clear of other pinned ones). Only a release without movement selects.
+  function finishDrag(id, select) {
     const d = dragRef.current;
     dragRef.current = null;
     if (!d) return;
     if (!d.moved) {
-      toggle(id); // a click selects; a drag pins the holding where dropped
+      if (select) toggle(id);
       return;
     }
-    const n = pos[id];
+    const n = pos[d.id];
     clearOfPinned(n);
     recordPin(n);
     simRef.current?.alpha(0.3).restart();
+  }
+
+  const cancelDrag = () => finishDrag(null, false);
+
+  function onPointerUp(id) {
+    finishDrag(id, true);
   }
 
   function resetLayout() {
