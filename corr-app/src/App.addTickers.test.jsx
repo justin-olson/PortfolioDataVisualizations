@@ -302,6 +302,36 @@ describe('disclosure and estimate mixing with added tickers', () => {
     expect(within(row).getAllByRole('cell')[2]).toHaveTextContent('… →');
   });
 
+  const currentVolCell = () =>
+    screen.getByRole('heading', { name: /What if/ }).closest('section').querySelector('.compare-table tbody tr td');
+
+  it('shows a dash, not an ellipsis, beside the error when the first request for an added ticker failed', async () => {
+    scenarioReply = () =>
+      jsonResponse(422, {
+        error: {
+          code: 'data_unavailable',
+          message: 'Price data for some holdings cannot support this analysis.',
+          issues: [{ symbol: GOLD, code: 'scenario_coverage', reason: `Adding ${GOLD} leaves 236 of 252.`, remediation: 'Remove it.' }],
+        },
+      });
+    await analyze();
+    await addTicker();
+    await screen.findByRole('alert', {}, T);
+    expect(currentVolCell()).toHaveTextContent('—');
+    expect(currentVolCell()).not.toHaveTextContent('…');
+    expect(screen.queryByText('Current needs a valid scenario.')).not.toBeInTheDocument();
+  });
+
+  it('shows a dash and a hint when a ticker is added while the scenario weights are invalid', async () => {
+    await analyze();
+    fireEvent.change(screen.getByLabelText('Scenario weight for DEMO-TECHA (%)'), { target: { value: '15' } });
+    await addTicker();
+    await screen.findByLabelText(`Scenario weight for ${GOLD} (%)`);
+    expect(currentVolCell()).toHaveTextContent('—');
+    expect(screen.getByText('Current needs a valid scenario.')).toBeInTheDocument();
+    expect(scenarioCalls().filter((c) => c.body.scenario.holdings.some((h) => h.ticker === GOLD))).toHaveLength(0);
+  });
+
   it('keeps the last baseline, contributions and note while weights are being recomputed', async () => {
     const first = withAdded({ volShift: 0.02 });
     let release;
@@ -448,7 +478,7 @@ describe('a lookup that completes while the panel is disabled', () => {
       resolve({ ok: true, status: 200, json: () => Promise.resolve({ valid: true, name: 'x', issues: [] }) });
     });
     expect(screen.queryByLabelText(`Scenario weight for ${GOLD} (%)`)).not.toBeInTheDocument();
-    expect(screen.getByText(/DEMO-GOLD was not added: the portfolio above changed\. Run the analysis again\./)).toBeInTheDocument();
+    expect(screen.getByText(/DEMO-GOLD was not added: the analysis above is out of date\. Run the analysis again\./)).toBeInTheDocument();
     expect(scenarioCalls()).toHaveLength(before);
   });
 });

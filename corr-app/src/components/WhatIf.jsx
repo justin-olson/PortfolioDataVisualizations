@@ -7,16 +7,18 @@ import { formatPct, formatPp, normalizeWeights, parsePct, totalIsValid, totalPct
 // highlighted as a changed contributor. Display only.
 const CHANGE_HIGHLIGHT = 0.0025;
 
-// Current is waiting for the response that includes the added tickers.
-const PENDING = Symbol('pending');
+// Current has no response for the added tickers yet: placeholder is an ellipsis while a
+// request is on its way, a dash when none is (invalid weights, or the request failed).
+const noBaseline = (placeholder) => ({ noBaseline: true, placeholder });
 
 // One forecast cell: undefined = scenario not computed yet (a dash); null =
 // computed, but no forecast for these weights (the reason is shown below).
 function ForecastCell({ value, format }) {
-  if (value === PENDING) {
+  if (value?.noBaseline) {
     return (
       <td className="compare-value">
-        …<span className="compare-sub">{'\u00a0'}</span>
+        {value.placeholder}
+        <span className="compare-sub">{'\u00a0'}</span>
       </td>
     );
   }
@@ -134,6 +136,7 @@ export default function WhatIf({
     result ?? (lastResult && sameSet(lastResult.scenario?.added_symbols ?? [], added) ? lastResult : null);
   const baseline = added.length === 0 ? (result?.baseline ?? shownBaseline) : (cur?.baseline ?? null);
   const base = baseline ? Object.fromEntries(baseline.holdings.map((h) => [h.ticker, h])) : null;
+  const placeholder = pending && valid ? '…' : '—';
   const weightOf = Object.fromEntries(shownBaseline.holdings.map((h) => [h.ticker, h.weight]));
   const scenBy = scen ? Object.fromEntries(scen.holdings.map((h) => [h.ticker, h])) : {};
   const delta = scen?.volatility_change;
@@ -141,7 +144,7 @@ export default function WhatIf({
   // Forecast row: current always; scenario and change only with a valid scenario.
   const fc = forecastModel
     ? {
-        base: baseline ? baseline.forecast : PENDING,
+        base: baseline ? baseline.forecast : noBaseline(placeholder),
         scen: show ? scen.forecast : undefined,
         change: show ? scen.forecast_change : undefined,
       }
@@ -153,6 +156,8 @@ export default function WhatIf({
       ].filter(Boolean)
     : [];
   const scenScope = fc && show && fc.scen ? (scen.forecast_scope_notes ?? []) : [];
+  // Added tickers but no response for them: say why Current is empty, unless the error below explains.
+  const needsValid = !baseline && !valid && !error;
   const disclosure = cur && added.length > 0 ? disclosureNote(cur, main, shownBaseline, Boolean(forecastModel)) : null;
 
   // Default target for the remainder: the largest other holding.
@@ -185,7 +190,7 @@ export default function WhatIf({
       if (addSeq.current !== seq) return;
       if (disabledRef.current) {
         // The portfolio above was edited while this was checking; the scenario no longer applies.
-        return refuse(`${sym} was not added: the portfolio above changed. Run the analysis again.`);
+        return refuse(`${sym} was not added: the analysis above is out of date. Run the analysis again.`);
       }
       if (!res.valid) {
         const i = res.issues?.[0];
@@ -269,7 +274,7 @@ export default function WhatIf({
                 Historical volatility
                 <span className="compare-sub">annualized, past 252 sessions</span>
               </th>
-              <td className="compare-value">{baseline ? formatPct(baseline.volatility) : '…'}</td>
+              <td className="compare-value">{baseline ? formatPct(baseline.volatility) : placeholder}</td>
               <td className="compare-value">{show ? formatPct(scen.volatility) : '–'}</td>
               <td className="compare-value">{show ? formatPp(delta) : '–'}</td>
             </tr>
@@ -287,8 +292,9 @@ export default function WhatIf({
           </tbody>
         </table>
         {pending && valid && <span className="hint">Updating…</span>}
-        {(unavailable.length > 0 || scenScope.length > 0 || disclosure) && (
+        {(unavailable.length > 0 || scenScope.length > 0 || disclosure || needsValid) && (
           <div className="compare-notes">
+            {needsValid && <p className="hint">Current needs a valid scenario.</p>}
             {disclosure && <p className="hint">{disclosure}</p>}
             {unavailable.map((u) => (
               <p key={u} className="hint">
@@ -410,11 +416,11 @@ export default function WhatIf({
                     ) : null}
                   </td>
                   <td className="num">
-                    {bPending ? '…' : b ? formatPct(b.risk_contribution_fraction) : '–'} →{' '}
+                    {bPending ? placeholder : b ? formatPct(b.risk_contribution_fraction) : '–'} →{' '}
                     {c && show ? formatPct(c.risk_contribution_fraction) : '–'}
                   </td>
                   <td className="num">
-                    {bPending ? '…' : b ? formatPp(b.risk_contribution, 2, false) : '–'} →{' '}
+                    {bPending ? placeholder : b ? formatPp(b.risk_contribution, 2, false) : '–'} →{' '}
                     {c && show ? formatPp(c.risk_contribution, 2, false) : '–'}
                   </td>
                   <td className="num">{show ? formatPp(change) : '–'}</td>
@@ -444,7 +450,7 @@ export default function WhatIf({
               <td className={`num total ${valid ? 'ok' : 'bad'}`}>{total.toFixed(2)}%</td>
               <td />
               <td className="num">
-                {baseline ? formatPp(baseline.volatility, 2, false) : '…'} → {show ? formatPp(scen.volatility, 2, false) : '–'}
+                {baseline ? formatPp(baseline.volatility, 2, false) : placeholder} → {show ? formatPp(scen.volatility, 2, false) : '–'}
               </td>
               <td className="num">{show ? formatPp(delta) : '–'}</td>
               <td />
