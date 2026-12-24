@@ -44,7 +44,14 @@ labeled synthetic demo data.
    run). If the data provider revises the baseline's prices, a banner says so.
 6. **Methodology**: estimator, data provenance and limitations.
 
-Errors list every failing holding with its reason and a *Remove* action.
+Errors list every failing holding with its reason and a *Remove* action. A ticker
+the what-if add form refuses was never added, so that message says so, gives the
+reason and suggests another ticker (or checking the spelling), not removal.
+
+On phones (up to 700 px) the risk, what-if and group tables reflow into one
+block per row, each value labeled, so nothing needs sideways scrolling. The
+heatmap keeps its matrix shape and shows a right-edge fade and a note when it
+overflows.
 
 The original D3 network view (static CSVs) is kept unchanged in
 `src/legacy/` until the new screens reach parity; open it with

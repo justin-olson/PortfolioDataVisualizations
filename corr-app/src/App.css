@@ -695,13 +695,135 @@ thead th {
   width: 90px;
 }
 
+/* Narrow screens: the wide tables reflow into one block per row, with the column
+   header repeated as a small label above each value (the thead stays in the
+   accessibility tree, visually hidden), so nothing needs sideways scrolling. */
 @media (max-width: 700px) {
-  .bars-col {
+  .stack-table,
+  .stack-table tbody,
+  .stack-table tfoot,
+  .stack-table tr,
+  .stack-table th,
+  .stack-table td {
+    display: block;
+  }
+
+  .stack-table thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    margin: -1px;
+    clip-path: inset(50%);
+    opacity: 0; /* visually hidden only: still announced as the column headers */
+    white-space: nowrap;
+  }
+
+  .stack-table thead tr,
+  .stack-table thead th {
+    display: block;
+    width: 1px;
+    height: 1px;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    overflow: hidden;
+  }
+
+  .stack-table tbody tr,
+  .stack-table tfoot tr {
+    display: grid;
+    gap: 4px 12px;
+    align-items: start;
+    padding: 8px 0;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .stack-table tr > th,
+  .stack-table tr > td {
+    border: 0;
+    padding: 0;
+    min-width: 0;
+    text-align: left;
+  }
+
+  .stack-table tr > td:empty {
     display: none;
   }
 
-  .legend {
-    display: none;
+  .stack-table tr > th[scope='row'],
+  .risk-table.stack-table tbody th {
+    white-space: normal;
+  }
+
+  .stack-table tr > th[scope='row'] {
+    grid-area: head;
+    font-size: 0.95rem;
+  }
+
+  .stack-table td[data-label]::before {
+    content: attr(data-label);
+    display: block;
+    font-size: 0.72rem;
+    line-height: 1.25;
+    font-weight: 400;
+    color: var(--text-secondary);
+  }
+
+  .stack-table .c-weight { grid-area: weight; }
+  .stack-table .c-vol { grid-area: vol; }
+  .stack-table .c-contrib { grid-area: contrib; }
+  .stack-table .c-share { grid-area: share; }
+  .stack-table .c-bars { grid-area: bars; }
+  .stack-table .c-holdings { grid-area: holdings; }
+  .stack-table .c-cap { grid-area: cap; }
+  .stack-table .c-avg { grid-area: avg; }
+  .stack-table .c-cur { grid-area: cur; }
+  .stack-table .c-scen { grid-area: scen; }
+  .stack-table .c-change { grid-area: change; }
+  .stack-table .c-remove { grid-area: remove; justify-self: end; }
+
+  .stack-risk tr {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-template-areas:
+      'head head head head'
+      'weight vol contrib share'
+      'bars bars bars bars';
+  }
+
+  .stack-groups tr {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-areas:
+      'head head head'
+      'holdings holdings holdings'
+      'cap share avg';
+  }
+
+  .stack-whatif tr {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    grid-template-areas:
+      'head head head head head remove'
+      'cur cur scen scen change change'
+      'share share share contrib contrib contrib';
+  }
+
+  .stack-table .bars-col {
+    width: auto;
+    min-width: 0;
+  }
+
+  .stack-table .bars-col .bars {
+    padding-top: 0;
+  }
+
+  .stack-table input.num {
+    width: 100%;
+    max-width: 110px;
+    margin-top: 2px;
+  }
+
+  .stack-table tbody th button.link {
+    padding-left: 0;
   }
 }
 
@@ -862,6 +984,10 @@ thead th {
   stroke-dasharray: 3 2;
 }
 
+.network .links {
+  pointer-events: none; /* lines sit above the circles but never intercept a click or drag */
+}
+
 .network .link-line {
   stroke-linecap: round;
 }
@@ -978,7 +1104,7 @@ thead th {
   opacity: 0.35;
 }
 
-.net-node.dim .node-label {
+:is(.net-node, .net-label).dim .node-label {
   opacity: 0.85;
 }
 
@@ -1002,24 +1128,24 @@ thead th {
   font-weight: 600;
 }
 
-.net-node.dim .node-label.inside {
+:is(.net-node, .net-label).dim .node-label.inside {
   fill: var(--text-primary);
 }
 
 /* Labels inside a filled correlation circle use its ink; inside a hollow
    circle they sit on the surface, so they use the text color. */
-.net-node.cpos:not(.dim) .node-label.inside,
-.net-node.cpos:not(.dim) .link-value.inside {
+.net-label.cpos:not(.dim) .node-label.inside,
+.net-label.cpos:not(.dim) .link-value.inside {
   fill: var(--corr-pos-ink);
 }
 
-.net-node.dim .link-value.inside,
-.net-node.neg .node-label.inside,
-.net-node.neg .link-value.inside,
-.net-node.cneg .node-label.inside,
-.net-node.cneg .link-value.inside,
-.net-node.cna .node-label.inside,
-.net-node.cna .link-value.inside {
+.net-label.dim .link-value.inside,
+.net-label.neg .node-label.inside,
+.net-label.neg .link-value.inside,
+.net-label.cneg .node-label.inside,
+.net-label.cneg .link-value.inside,
+.net-label.cna .node-label.inside,
+.net-label.cna .link-value.inside {
   fill: var(--text-primary);
 }
 
@@ -1056,6 +1182,12 @@ thead th {
   margin-top: 4px;
 }
 
+.net-legend .legend-set {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+}
+
 .net-legend svg.network {
   display: inline-block;
   vertical-align: middle;
@@ -1067,6 +1199,13 @@ thead th {
 
 .group-table .ticker-item {
   white-space: nowrap;
+}
+
+/* Between phone and desktop widths the group name may wrap so the table still fits. */
+@media (max-width: 900px) {
+  .group-table tbody th {
+    white-space: normal;
+  }
 }
 
 .net-method summary {
