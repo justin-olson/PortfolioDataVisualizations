@@ -37,7 +37,7 @@ REMEDIATION = {
     "invalid_weight": "Enter a number for this weight.",
     "negative_weight": "Enter a weight of 0 or more.",
     "weight_sum": "Adjust the weights so they add up to 100%, or use normalize.",
-    "scenario_universe": "Use the same tickers in the scenario; set a weight to 0 instead of removing it.",
+    "scenario_universe": f"Remove tickers so the portfolio and scenario together use at most {MAX_HOLDINGS}.",
     "unsupported_as_of": "Choose a later analysis date (early 2001 or after), or leave it empty.",
 }
 

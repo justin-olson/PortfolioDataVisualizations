@@ -19,7 +19,7 @@ It is a usability check, not a survey: with 3–5 people the result is a list of
 | Is the correlated-groups view (network) worth keeping? Spec: only if it meets a need the table and heatmap cannot | Task 6: who finds the hidden group, how fast, and which section they used; debrief question 4 |
 | Is the forecast understood next to the historical figure? | Task 1 and debrief question 1: can they say what each number means and why they differ |
 | Are the "Outside what the benchmark tested" notes read, or noise? | Debrief question 2 |
-| Is adding or removing tickers in the what-if (spec v0.2 item 3) the next feature? | Debrief question 3: unprompted requests first, then the direct question |
+| Do investors find and use adding and removing tickers in the what-if (built after the first dry run), and do they understand the note that both columns use a joint price window? | Task 3 and debrief question 3: whether they try Add a ticker or Remove unprompted, and whether they can say why Current may differ from the figure above |
 | CSV import/export, saved portfolios, 50 holdings | Debrief question 3 |
 | Can a first analysis be done without help in about 2 minutes? | Task 1 timing |
 
@@ -81,7 +81,7 @@ Figures in "what a good answer looks like" are from the 2026-12-18 data; the pre
 > **Card:** Start from VTI 50%, QQQ 10%, BND 30%, GLD 10%. You are thinking of moving 20 points from VTI to QQQ, so VTI 30% and QQQ 30%. Which version has more estimated volatility, by how much, and why?
 
 - **Good answer:** the version with more QQQ, by about 1.5 percentage points on the historical estimate (and about 0.7 pp on the 21-day forecast), because QQQ is more volatile than VTI and becomes the largest contributor (about half of the risk).
-- **Watch:** whether they find the what-if section or retype the portfolio; whether they read "pp" correctly; which row (historical or forecast) they quote; any claim about future returns or losses, which counts against the answer.
+- **Watch:** whether they find the what-if section or retype the portfolio; whether they read "pp" correctly; which row (historical or forecast) they quote; any claim about future returns or losses, which counts against the answer. Note, without prompting, whether they notice the Add a ticker box or the Remove buttons, and if they add a ticker, whether they read the line about the shared trading days and the Current figure.
 
 ### Task 4: A holding that offsets risk
 
@@ -114,7 +114,7 @@ Ask in this order and write down their words. Go back to tab 1 (Task 1's results
 
 1. **Forecast.** Point to the three volatility figures at the top (on 2026-12-18 data: 18.8%, 9.1% and 31.4%; the pre-check prints the day's values). "What does each of these mean? Why are they so different?" (Good: the past year's volatility; the estimate for the next 21 trading days; that estimate scaled to a year. The annualized estimate is above the historical figure because the last month was much more volatile than the year as a whole.)
 2. **Benchmark notes.** "Did you notice the notes under the estimate that start 'Outside what the benchmark tested'? What did they tell you?"
-3. **Missing.** "What did you want to do here that you couldn't?" After their answer, if not already mentioned, ask each: "Would you want to try adding a stock or fund you don't own yet in the what-if?" "Would you want to import or save portfolios?" "Do you usually hold more than 20 positions?"
+3. **Missing.** "What did you want to do here that you couldn't?" After their answer, if not already mentioned, ask each: "Would you want to import or save portfolios?" "Do you usually hold more than 20 positions?" Then ask about add/remove only if you did not see it: "Did you notice you can add a ticker you don't own, or remove one, in the what-if? What did you expect it to do?" If they added a ticker, ask: "What does the note under the comparison say about the trading days and the Current figure, in your words?" (Current changes only when the added ticker is missing prices on some days the portfolio has, so it is usually unchanged; a ticker missing too many days is rejected by name before any comparison is shown.)
 4. **Groups view.** "If the groups picture were gone, would you miss it? What does it tell you that the table and the correlation grid don't?"
 5. **Value.** "Compared with a plain table of correlations, did this tell you anything new? What?" Then: "On a scale of 1 to 5, how useful would this be for your own portfolio?"
 6. **Trust.** "Was there anything you didn't trust, or that looked wrong?"

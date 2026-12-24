@@ -87,10 +87,106 @@ def test_scenario_uses_same_matrix_and_leaves_baseline_unchanged():
     assert j["scenario"]["volatility_change"] < 0
 
 
-def test_scenario_must_match_universe():
-    r = post({"holdings": BASE, "scenario": {"holdings": BASE[:-1] + [{"ticker": "DEMO-GOLD", "weight": 0.05}]}})
+def with_scenario(scen):
+    return post({"holdings": BASE, "scenario": {"holdings": scen}})
+
+
+GOLD = {"ticker": "DEMO-GOLD", "weight": 0.10}
+
+
+def test_scenario_can_add_a_ticker():
+    alone = post({"holdings": BASE}).json()
+    scen = [dict(h) for h in BASE]
+    scen[0]["weight"] = 0.30
+    scen.append(GOLD)
+    r = with_scenario(scen)
+    assert r.status_code == 200
+    j = r.json()
+    assert j["symbols"] == [h["ticker"] for h in BASE] + ["DEMO-GOLD"]
+    assert j["scenario"]["added_symbols"] == ["DEMO-GOLD"]
+    gold_base = j["baseline"]["holdings"][-1]
+    assert gold_base["ticker"] == "DEMO-GOLD"
+    assert gold_base["weight"] == 0 and gold_base["risk_contribution"] == pytest.approx(0, abs=1e-15)
+    S = np.array(j["covariance_annualized"])
+    ws = np.array([h["weight"] for h in scen])
+    assert j["scenario"]["volatility"] == pytest.approx(math.sqrt(ws @ S @ ws), rel=1e-12)
+    assert j["baseline"]["volatility"] == pytest.approx(alone["baseline"]["volatility"], rel=1e-12)
+    assert j["data"]["observations"] == alone["data"]["observations"]
+    assert j["scenario"]["holdings"][-1]["weight"] == pytest.approx(0.10)
+
+
+def test_no_added_symbols_means_empty_list():
+    j = with_scenario(BASE[::-1]).json()
+    assert j["scenario"]["added_symbols"] == []
+    assert j["symbols"] == [h["ticker"] for h in BASE]
+
+
+def test_omitted_baseline_ticker_counts_as_zero():
+    omitted = [dict(h) for h in BASE[:-1]]
+    omitted[0]["weight"] = 0.45  # sums to 1 without DEMO-SMALL
+    explicit = omitted + [{"ticker": "DEMO-SMALL", "weight": 0.0}]
+    a = with_scenario(omitted)
+    b = with_scenario(explicit)
+    assert a.status_code == 200
+    assert a.json() == b.json()
+    assert a.json()["scenario"]["holdings"][-1]["weight"] == 0
+
+
+def test_universe_above_limit_is_rejected():
+    r = with_scenario([{"ticker": f"DEMO-X{i}", "weight": 1 / 16} for i in range(16)])
     assert r.status_code == 422
-    assert r.json()["error"]["issues"][0]["code"] == "scenario_universe"
+    issue = r.json()["error"]["issues"][0]
+    assert issue["code"] == "scenario_universe"
+    assert "21" in issue["reason"] and "20" in issue["reason"]
+    assert issue["remediation"]
+
+
+@pytest.mark.parametrize(
+    "ticker,code",
+    [("DEMO-NEWFUND", "insufficient_history"), ("DEMO-EURO", "unsupported_currency")],
+)
+def test_added_ticker_data_problem_names_the_symbol(ticker, code):
+    r = with_scenario([dict(h) for h in BASE] + [{"ticker": ticker, "weight": 0.0}])
+    assert r.status_code == 422
+    err = r.json()["error"]
+    assert err["code"] == "data_unavailable"
+    assert {(i["symbol"], i["code"]) for i in err["issues"]} == {(ticker, code)}
+    assert all(i["remediation"] for i in err["issues"])
+
+
+class GappyProvider(FixtureProvider):
+    """DEMO-GOLD misses a few closes: enough to pass the coverage rule, not to be complete."""
+
+    GAPS = 4
+
+    def fetch(self, symbols, start, end):
+        batch = super().fetch(symbols, start, end)
+        if "DEMO-GOLD" in batch.adjusted_closes:
+            s = batch.adjusted_closes["DEMO-GOLD"]
+            batch.adjusted_closes["DEMO-GOLD"] = s.drop(s.index[-40:-40 + self.GAPS])
+        return batch
+
+
+def test_joint_window_can_change_the_baseline():
+    gc = TestClient(create_app(GappyProvider()))
+    scen = [dict(h) for h in BASE] + [GOLD]
+    scen[0]["weight"] = 0.30
+    body = {"holdings": BASE, "scenario": {"holdings": scen}}
+    joint = gc.post("/api/portfolio/analyze", json=body)
+    assert joint.status_code == 200
+    j = joint.json()
+    plain = gc.post("/api/portfolio/analyze", json={"holdings": BASE}).json()
+    at_zero = gc.post(
+        "/api/portfolio/analyze", json={"holdings": BASE + [{"ticker": "DEMO-GOLD", "weight": 0.0}]}
+    ).json()
+    assert j["data"]["observations"] < plain["data"]["observations"]
+    assert j["data"]["observations"] == at_zero["data"]["observations"]
+    # Everything but the scope notes (which describe the baseline's own holdings) matches
+    # a plain analysis of the same joint universe.
+    strip = lambda b: {k: v for k, v in b.items() if k != "forecast_scope_notes"}  # noqa: E731
+    assert strip(j["baseline"]) == strip(at_zero["baseline"])
+    assert j["baseline"]["forecast_scope_notes"] == plain["baseline"]["forecast_scope_notes"]
+    assert j["baseline"]["volatility"] != plain["baseline"]["volatility"]
 
 
 def test_single_holding_suppresses_pairwise():
@@ -340,3 +436,266 @@ def test_forecast_scope_notes_by_weights():
     assert _forecast_scope_notes(["SPY", "VTI", "AGG"], [0.5, 0.5, 0.0])[1] == (
         "1 of its 2 holdings above 0% is not among the benchmark's 18 securities."
     )
+
+
+# --- joint window: baseline snapshot, coverage blame, notes, universe cap, lookup as_of ---
+
+
+class RevisedProvider(FixtureProvider):
+    """Re-prices one ticker's last close, as a provider revision would."""
+
+    def __init__(self, ticker):
+        super().__init__()
+        self.ticker = ticker
+
+    def fetch(self, symbols, start, end):
+        batch = super().fetch(symbols, start, end)
+        if self.ticker in batch.adjusted_closes:
+            s = batch.adjusted_closes[self.ticker].copy()
+            s.iloc[-3] *= 1.01
+            batch.adjusted_closes[self.ticker] = s
+        return batch
+
+
+def scen_with_gold():
+    """BASE with DEMO-BROAD cut to 30% and 10% added in DEMO-GOLD (sums to 1)."""
+    scen = [dict(h) for h in BASE] + [GOLD]
+    scen[0]["weight"] = 0.30
+    return scen
+
+
+def test_baseline_snapshot_is_identical_for_plain_and_scenario_on_unchanged_data():
+    plain = post({"holdings": BASE}).json()
+    assert isinstance(plain["baseline_snapshot"], str) and len(plain["baseline_snapshot"]) == 64
+    added = with_scenario(scen_with_gold()).json()
+    assert added["scenario"]["added_symbols"] == ["DEMO-GOLD"]
+    assert added["baseline_snapshot"] == plain["baseline_snapshot"]
+    same_universe = with_scenario([dict(h) for h in BASE[::-1]]).json()
+    assert same_universe["baseline_snapshot"] == plain["baseline_snapshot"]
+    # The weights are not part of the baseline's estimate.
+    reweighted = post({"holdings": [dict(h, weight=0.2) for h in BASE]}).json()
+    assert reweighted["baseline_snapshot"] == plain["baseline_snapshot"]
+
+
+def test_baseline_snapshot_changes_when_baseline_prices_change():
+    rc = TestClient(create_app(RevisedProvider("DEMO-TECHA")))
+    scen = scen_with_gold()
+    a = client.post("/api/portfolio/analyze", json={"holdings": BASE, "scenario": {"holdings": scen}}).json()
+    b = rc.post("/api/portfolio/analyze", json={"holdings": BASE, "scenario": {"holdings": scen}}).json()
+    assert a["baseline_snapshot"] != b["baseline_snapshot"]
+    # A revision of the added ticker alone does not change the baseline's digest.
+    gc = TestClient(create_app(RevisedProvider("DEMO-GOLD")))
+    c = gc.post("/api/portfolio/analyze", json={"holdings": BASE, "scenario": {"holdings": scen}}).json()
+    assert c["baseline_snapshot"] == a["baseline_snapshot"]
+
+
+class TwoGapProvider(FixtureProvider):
+    """The baseline's DEMO-BROAD and the added DEMO-GOLD each miss closes, on different days."""
+
+    def fetch(self, symbols, start, end):
+        batch = super().fetch(symbols, start, end)
+        for sym, lo in (("DEMO-BROAD", -100), ("DEMO-GOLD", -60)):
+            if sym in batch.adjusted_closes:
+                s = batch.adjusted_closes[sym]
+                batch.adjusted_closes[sym] = s.drop(s.index[[lo + 2 * k for k in range(4)]])
+        return batch
+
+
+def test_added_ticker_that_breaks_joint_coverage_is_blamed_not_the_holding():
+    tc = TestClient(create_app(TwoGapProvider()))
+    assert tc.post("/api/portfolio/analyze", json={"holdings": BASE}).status_code == 200
+    scen = scen_with_gold()
+    r = tc.post("/api/portfolio/analyze", json={"holdings": BASE, "scenario": {"holdings": scen}})
+    assert r.status_code == 422
+    err = r.json()["error"]
+    assert err["code"] == "data_unavailable"
+    assert [(i["symbol"], i["code"]) for i in err["issues"]] == [("DEMO-GOLD", "scenario_coverage")]
+    issue = err["issues"][0]
+    assert "Adding DEMO-GOLD" in issue["reason"] and "of 252" in issue["reason"]
+    assert issue["remediation"] == "Remove DEMO-GOLD from the scenario, or choose another ticker."
+
+
+def test_baseline_that_fails_alone_still_names_its_own_holdings():
+    class BroadGaps(FixtureProvider):
+        def fetch(self, symbols, start, end):
+            batch = super().fetch(symbols, start, end)
+            s = batch.adjusted_closes["DEMO-BROAD"]
+            batch.adjusted_closes["DEMO-BROAD"] = s.drop(s.index[-120:-90])
+            return batch
+
+    bc = TestClient(create_app(BroadGaps()))
+    scen = scen_with_gold()
+    r = bc.post("/api/portfolio/analyze", json={"holdings": BASE, "scenario": {"holdings": scen}})
+    assert r.status_code == 422
+    assert {i["code"] for i in r.json()["error"]["issues"]} == {"insufficient_common_coverage"}
+
+
+def test_baseline_block_notes_and_warnings_describe_the_baseline_alone():
+    plain = post({"holdings": BASE}).json()
+    added = with_scenario(scen_with_gold()).json()
+    assert added["baseline"]["forecast_scope_notes"] == plain["baseline"]["forecast_scope_notes"]
+    assert added["warnings"] == plain["warnings"]
+    one = [{"ticker": "DEMO-BROAD", "weight": 1.0}]
+    plain1 = post({"holdings": one}).json()
+    added1 = post({"holdings": one, "scenario": {"holdings": [{"ticker": "DEMO-BROAD", "weight": 0.5}, dict(GOLD, weight=0.5)]}}).json()
+    # Response-level warnings describe this response: with an added ticker the correlation is
+    # returned, so there is no "One holding: ... not shown" warning beside it.
+    assert plain1["warnings"] and plain1["correlation"] is None
+    assert added1["correlation"] is not None
+    assert not any(w.startswith("One holding") for w in added1["warnings"])
+    assert added1["baseline"]["forecast_scope_notes"] == plain1["baseline"]["forecast_scope_notes"]
+
+
+class ManyProvider(FixtureProvider):
+    """DEMO-P0..DEMO-P24 are copies of DEMO-BROAD under other names (enough tickers for the cap)."""
+
+    def fetch(self, symbols, start, end):
+        from dataclasses import replace
+
+        real = [s for s in symbols if not s.startswith("DEMO-P")]
+        batch = super().fetch(real, start, end)
+        for s in symbols:
+            if s.startswith("DEMO-P"):
+                src = super().fetch(["DEMO-BROAD"], start, end)
+                batch.adjusted_closes[s] = src.adjusted_closes["DEMO-BROAD"] * (1 + int(s[6:]) / 100)
+                batch.info[s] = replace(src.info["DEMO-BROAD"], symbol=s) if hasattr(src.info["DEMO-BROAD"], "symbol") else src.info["DEMO-BROAD"]
+        return batch
+
+
+def _many(n, extra=()):
+    return [{"ticker": f"DEMO-P{i}", "weight": 1 / n} for i in range(n)] + list(extra)
+
+
+def test_universe_of_exactly_twenty_is_accepted():
+    mc = TestClient(create_app(ManyProvider()))
+    base = _many(10)
+    scen = _many(10) + [{"ticker": f"DEMO-P{i}", "weight": 0.0} for i in range(10, 20)]
+    r = mc.post("/api/portfolio/analyze", json={"holdings": base, "scenario": {"holdings": scen}})
+    assert r.status_code == 200, r.text
+    assert len(r.json()["symbols"]) == 20
+
+
+def test_unknown_ticker_with_a_21_ticker_universe_returns_the_cap_error():
+    mc = TestClient(create_app(ManyProvider()))
+    base = _many(20)
+    scen = [{"ticker": "DEMO-P0", "weight": 1.0}, {"ticker": "NOSUCH", "weight": 0.0}]
+    r = mc.post("/api/portfolio/analyze", json={"holdings": base, "scenario": {"holdings": scen}})
+    assert r.status_code == 422
+    assert r.json()["error"]["issues"][0]["code"] == "scenario_universe"
+
+
+def test_lookup_uses_the_given_as_of():
+    default = client.get("/api/securities/lookup", params={"symbol": "DEMO-BROAD"}).json()
+    earlier = client.get(
+        "/api/securities/lookup", params={"symbol": "DEMO-BROAD", "as_of": "2026-06-30T18:00:00-04:00"}
+    ).json()
+    assert earlier["last_completed_session"] == "2026-06-30"
+    assert default["last_completed_session"] != earlier["last_completed_session"]
+    naive = client.get("/api/securities/lookup", params={"symbol": "DEMO-BROAD", "as_of": "2026-06-30T18:00:00"})
+    assert naive.status_code == 422
+
+
+class CombinedGapProvider(FixtureProvider):
+    """Each added ticker passes with the baseline alone (240 complete returns), together they do not."""
+
+    DROPS = {
+        "DEMO-BROAD": [-200, -190, -180, -170],  # baseline: 8 missing returns, 244 left
+        "DEMO-GOLD": [-100, -90],  # +4 missing: 240, still enough
+        "DEMO-TECHA": [-60, -50],  # +4 missing: 240, still enough
+    }
+
+    def fetch(self, symbols, start, end):
+        batch = super().fetch(symbols, start, end)
+        for sym, idx in self.DROPS.items():
+            if sym in batch.adjusted_closes:
+                s = batch.adjusted_closes[sym]
+                batch.adjusted_closes[sym] = s.drop(s.index[idx])
+        return batch
+
+
+def test_combined_gaps_name_only_the_added_tickers_with_gaps():
+    cc = TestClient(create_app(CombinedGapProvider()))
+    base = [{"ticker": "DEMO-BROAD", "weight": 0.6}, {"ticker": "DEMO-BOND", "weight": 0.4}]
+    assert cc.post("/api/portfolio/analyze", json={"holdings": base}).json()["data"]["observations"] == 244
+
+    def scen(*extra):
+        h = [{"ticker": "DEMO-BROAD", "weight": 0.5}, {"ticker": "DEMO-BOND", "weight": 0.4}]
+        h += [{"ticker": t, "weight": 0.1 / len(extra)} for t in extra]
+        return cc.post("/api/portfolio/analyze", json={"holdings": base, "scenario": {"holdings": h}})
+
+    # Each added ticker alone is fine.
+    assert scen("DEMO-GOLD").status_code == 200 and scen("DEMO-TECHA").status_code == 200
+    r = scen("DEMO-GOLD", "DEMO-TECHA", "DEMO-SMALL")
+    assert r.status_code == 422
+    issues = r.json()["error"]["issues"]
+    assert {i["symbol"] for i in issues} == {"DEMO-GOLD", "DEMO-TECHA"}  # gap-free DEMO-SMALL is not blamed
+    assert {i["code"] for i in issues} == {"scenario_coverage"}
+    reason = issues[0]["reason"]
+    assert "DEMO-GOLD and DEMO-TECHA added together" in reason and "of 252" in reason
+    assert "DEMO-SMALL" not in reason and "Adding" not in reason
+    assert issues[0]["remediation"].startswith("Remove one of DEMO-GOLD or DEMO-TECHA")
+
+
+def test_lookup_with_unsupported_as_of_is_a_structured_422():
+    r = client.get("/api/securities/lookup", params={"symbol": "DEMO-BROAD", "as_of": "1990-01-05T18:00:00-05:00"})
+    assert r.status_code == 422
+    assert r.json()["error"]["issues"][0]["code"] == "unsupported_as_of"
+
+
+def _gappy_client(drops):
+    class P(CombinedGapProvider):
+        DROPS = drops
+
+    return TestClient(create_app(P()))
+
+
+_BASE2 = [{"ticker": "DEMO-BROAD", "weight": 0.6}, {"ticker": "DEMO-BOND", "weight": 0.4}]
+
+
+def _scenario(c, *extra):
+    h = [{"ticker": "DEMO-BROAD", "weight": 0.5}, {"ticker": "DEMO-BOND", "weight": 0.4}]
+    h += [{"ticker": t, "weight": 0.1 / len(extra)} for t in extra]
+    return c.post("/api/portfolio/analyze", json={"holdings": _BASE2, "scenario": {"holdings": h}})
+
+
+def test_three_combined_gappy_tickers_get_a_remedy_that_is_true():
+    c = _gappy_client({
+        "DEMO-BROAD": [-200, -190, -180, -170],  # baseline: 244 left
+        "DEMO-GOLD": [-100, -90],
+        "DEMO-TECHA": [-60, -50],
+        "DEMO-TECHB": [-30, -20],
+    })
+    for t in ("DEMO-GOLD", "DEMO-TECHA", "DEMO-TECHB"):
+        assert _scenario(c, t).status_code == 200
+    r = _scenario(c, "DEMO-GOLD", "DEMO-TECHA", "DEMO-TECHB")
+    assert r.status_code == 422
+    issues = r.json()["error"]["issues"]
+    assert {i["symbol"] for i in issues} == {"DEMO-GOLD", "DEMO-TECHA", "DEMO-TECHB"}
+    assert "232 of 252" in issues[0]["reason"]
+    assert issues[0]["remediation"] == (
+        "Remove one or more of DEMO-GOLD, DEMO-TECHA or DEMO-TECHB from the scenario, or choose other tickers."
+    )
+
+
+def test_a_ticker_with_another_problem_is_not_blamed_on_its_gappy_neighbours():
+    c = _gappy_client({
+        "DEMO-BROAD": [-200, -190, -180, -170],
+        "DEMO-GOLD": [-100, -90],  # passes with the baseline (240)
+        "DEMO-EURO": [-60, -50, -40, -30],  # unsupported currency, and its gaps break joint coverage
+    })
+    assert _scenario(c, "DEMO-GOLD").status_code == 200
+    r = _scenario(c, "DEMO-GOLD", "DEMO-EURO")
+    assert r.status_code == 422
+    issues = r.json()["error"]["issues"]
+    assert [(i["symbol"], i["code"]) for i in issues] == [("DEMO-EURO", "unsupported_currency")]
+
+
+def test_one_gappy_ticker_left_after_dropping_a_flagged_one_uses_the_single_wording():
+    c = _gappy_client({
+        "DEMO-BROAD": [-200, -190, -180, -170],
+        "DEMO-GOLD": [-100, -90, -80],  # alone with the baseline: 238, fails by itself
+        "DEMO-EURO": [-60, -50],
+    })
+    r = _scenario(c, "DEMO-GOLD", "DEMO-EURO")
+    issues = {(i["symbol"], i["code"]) for i in r.json()["error"]["issues"]}
+    assert ("DEMO-GOLD", "scenario_coverage") in issues and ("DEMO-EURO", "unsupported_currency") in issues

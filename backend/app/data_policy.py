@@ -54,6 +54,8 @@ class DataIssue:
 
 
 class DataPolicyError(Exception):
+    common_returns: int | None = None  # complete return dates, when coverage was the failure
+
     def __init__(self, issues: list[DataIssue]):
         self.issues = issues
         super().__init__("; ".join(f"{i.symbol}: {i.reason}" for i in issues))
@@ -228,7 +230,10 @@ def build_return_window(
             if missing_by_symbol[s] > 0
         )
     if issues:
-        raise DataPolicyError(issues)
+        err = DataPolicyError(issues)
+        # Lets a caller tell which complete-return count caused a coverage failure.
+        err.common_returns = n_ok if n_ok < MIN_COMMON_RETURNS else None
+        raise err
 
     return ReturnWindow(
         symbols=list(symbols),

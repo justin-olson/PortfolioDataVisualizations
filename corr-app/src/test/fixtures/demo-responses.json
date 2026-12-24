@@ -207,6 +207,7 @@
    ]
   },
   "scenario": null,
+  "baseline_snapshot": "c3cffc44970f46aadca5ef407ac889e3a3353645fc6468c0a840967ade2f0d55",
   "warnings": [
    "Some holdings have negative risk contributions, so positive contributions add up to more than 100%."
   ]
@@ -488,8 +489,10 @@
    "forecast_change": {
     "horizon_volatility": -0.014286341290927602,
     "annualized_volatility": -0.04948933794031149
-   }
+   },
+   "added_symbols": []
   },
+  "baseline_snapshot": "c3cffc44970f46aadca5ef407ac889e3a3353645fc6468c0a840967ade2f0d55",
   "warnings": [
    "Some holdings have negative risk contributions, so positive contributions add up to more than 100%."
   ]
@@ -516,7 +519,7 @@
  },
  "health": {
   "status": "ok",
-  "api_version": "0.2.0",
+  "api_version": "0.3.0",
   "provider": "fixture-synthetic-v1",
   "demo": true,
   "default_source": "market",
