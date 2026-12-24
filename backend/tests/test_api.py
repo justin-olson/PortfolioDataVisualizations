@@ -181,7 +181,11 @@ def test_joint_window_can_change_the_baseline():
     ).json()
     assert j["data"]["observations"] < plain["data"]["observations"]
     assert j["data"]["observations"] == at_zero["data"]["observations"]
-    assert j["baseline"] == at_zero["baseline"]
+    # Everything but the scope notes (which describe the baseline's own holdings) matches
+    # a plain analysis of the same joint universe.
+    strip = lambda b: {k: v for k, v in b.items() if k != "forecast_scope_notes"}  # noqa: E731
+    assert strip(j["baseline"]) == strip(at_zero["baseline"])
+    assert j["baseline"]["forecast_scope_notes"] == plain["baseline"]["forecast_scope_notes"]
     assert j["baseline"]["volatility"] != plain["baseline"]["volatility"]
 
 
@@ -432,3 +436,156 @@ def test_forecast_scope_notes_by_weights():
     assert _forecast_scope_notes(["SPY", "VTI", "AGG"], [0.5, 0.5, 0.0])[1] == (
         "1 of its 2 holdings above 0% is not among the benchmark's 18 securities."
     )
+
+
+# --- joint window: baseline snapshot, coverage blame, notes, universe cap, lookup as_of ---
+
+
+class RevisedProvider(FixtureProvider):
+    """Re-prices one ticker's last close, as a provider revision would."""
+
+    def __init__(self, ticker):
+        super().__init__()
+        self.ticker = ticker
+
+    def fetch(self, symbols, start, end):
+        batch = super().fetch(symbols, start, end)
+        if self.ticker in batch.adjusted_closes:
+            s = batch.adjusted_closes[self.ticker].copy()
+            s.iloc[-3] *= 1.01
+            batch.adjusted_closes[self.ticker] = s
+        return batch
+
+
+def scen_with_gold():
+    """BASE with DEMO-BROAD cut to 30% and 10% added in DEMO-GOLD (sums to 1)."""
+    scen = [dict(h) for h in BASE] + [GOLD]
+    scen[0]["weight"] = 0.30
+    return scen
+
+
+def test_baseline_snapshot_is_identical_for_plain_and_scenario_on_unchanged_data():
+    plain = post({"holdings": BASE}).json()
+    assert isinstance(plain["baseline_snapshot"], str) and len(plain["baseline_snapshot"]) == 64
+    added = with_scenario(scen_with_gold()).json()
+    assert added["scenario"]["added_symbols"] == ["DEMO-GOLD"]
+    assert added["baseline_snapshot"] == plain["baseline_snapshot"]
+    same_universe = with_scenario([dict(h) for h in BASE[::-1]]).json()
+    assert same_universe["baseline_snapshot"] == plain["baseline_snapshot"]
+    # The weights are not part of the baseline's estimate.
+    reweighted = post({"holdings": [dict(h, weight=0.2) for h in BASE]}).json()
+    assert reweighted["baseline_snapshot"] == plain["baseline_snapshot"]
+
+
+def test_baseline_snapshot_changes_when_baseline_prices_change():
+    rc = TestClient(create_app(RevisedProvider("DEMO-TECHA")))
+    scen = scen_with_gold()
+    a = client.post("/api/portfolio/analyze", json={"holdings": BASE, "scenario": {"holdings": scen}}).json()
+    b = rc.post("/api/portfolio/analyze", json={"holdings": BASE, "scenario": {"holdings": scen}}).json()
+    assert a["baseline_snapshot"] != b["baseline_snapshot"]
+    # A revision of the added ticker alone does not change the baseline's digest.
+    gc = TestClient(create_app(RevisedProvider("DEMO-GOLD")))
+    c = gc.post("/api/portfolio/analyze", json={"holdings": BASE, "scenario": {"holdings": scen}}).json()
+    assert c["baseline_snapshot"] == a["baseline_snapshot"]
+
+
+class TwoGapProvider(FixtureProvider):
+    """The baseline's DEMO-BROAD and the added DEMO-GOLD each miss closes, on different days."""
+
+    def fetch(self, symbols, start, end):
+        batch = super().fetch(symbols, start, end)
+        for sym, lo in (("DEMO-BROAD", -100), ("DEMO-GOLD", -60)):
+            if sym in batch.adjusted_closes:
+                s = batch.adjusted_closes[sym]
+                batch.adjusted_closes[sym] = s.drop(s.index[[lo + 2 * k for k in range(4)]])
+        return batch
+
+
+def test_added_ticker_that_breaks_joint_coverage_is_blamed_not_the_holding():
+    tc = TestClient(create_app(TwoGapProvider()))
+    assert tc.post("/api/portfolio/analyze", json={"holdings": BASE}).status_code == 200
+    scen = scen_with_gold()
+    r = tc.post("/api/portfolio/analyze", json={"holdings": BASE, "scenario": {"holdings": scen}})
+    assert r.status_code == 422
+    err = r.json()["error"]
+    assert err["code"] == "data_unavailable"
+    assert [(i["symbol"], i["code"]) for i in err["issues"]] == [("DEMO-GOLD", "scenario_coverage")]
+    issue = err["issues"][0]
+    assert "Adding DEMO-GOLD" in issue["reason"] and "of 252" in issue["reason"]
+    assert issue["remediation"] == "Remove DEMO-GOLD from the scenario, or choose another ticker."
+
+
+def test_baseline_that_fails_alone_still_names_its_own_holdings():
+    class BroadGaps(FixtureProvider):
+        def fetch(self, symbols, start, end):
+            batch = super().fetch(symbols, start, end)
+            s = batch.adjusted_closes["DEMO-BROAD"]
+            batch.adjusted_closes["DEMO-BROAD"] = s.drop(s.index[-120:-90])
+            return batch
+
+    bc = TestClient(create_app(BroadGaps()))
+    scen = scen_with_gold()
+    r = bc.post("/api/portfolio/analyze", json={"holdings": BASE, "scenario": {"holdings": scen}})
+    assert r.status_code == 422
+    assert {i["code"] for i in r.json()["error"]["issues"]} == {"insufficient_common_coverage"}
+
+
+def test_baseline_block_notes_and_warnings_describe_the_baseline_alone():
+    plain = post({"holdings": BASE}).json()
+    added = with_scenario(scen_with_gold()).json()
+    assert added["baseline"]["forecast_scope_notes"] == plain["baseline"]["forecast_scope_notes"]
+    assert added["warnings"] == plain["warnings"]
+    one = [{"ticker": "DEMO-BROAD", "weight": 1.0}]
+    plain1 = post({"holdings": one}).json()
+    added1 = post({"holdings": one, "scenario": {"holdings": [{"ticker": "DEMO-BROAD", "weight": 0.5}, dict(GOLD, weight=0.5)]}}).json()
+    assert plain1["warnings"] and added1["warnings"] == plain1["warnings"]
+    assert added1["baseline"]["forecast_scope_notes"] == plain1["baseline"]["forecast_scope_notes"]
+
+
+class ManyProvider(FixtureProvider):
+    """DEMO-P0..DEMO-P24 are copies of DEMO-BROAD under other names (enough tickers for the cap)."""
+
+    def fetch(self, symbols, start, end):
+        from dataclasses import replace
+
+        real = [s for s in symbols if not s.startswith("DEMO-P")]
+        batch = super().fetch(real, start, end)
+        for s in symbols:
+            if s.startswith("DEMO-P"):
+                src = super().fetch(["DEMO-BROAD"], start, end)
+                batch.adjusted_closes[s] = src.adjusted_closes["DEMO-BROAD"] * (1 + int(s[6:]) / 100)
+                batch.info[s] = replace(src.info["DEMO-BROAD"], symbol=s) if hasattr(src.info["DEMO-BROAD"], "symbol") else src.info["DEMO-BROAD"]
+        return batch
+
+
+def _many(n, extra=()):
+    return [{"ticker": f"DEMO-P{i}", "weight": 1 / n} for i in range(n)] + list(extra)
+
+
+def test_universe_of_exactly_twenty_is_accepted():
+    mc = TestClient(create_app(ManyProvider()))
+    base = _many(10)
+    scen = _many(10) + [{"ticker": f"DEMO-P{i}", "weight": 0.0} for i in range(10, 20)]
+    r = mc.post("/api/portfolio/analyze", json={"holdings": base, "scenario": {"holdings": scen}})
+    assert r.status_code == 200, r.text
+    assert len(r.json()["symbols"]) == 20
+
+
+def test_unknown_ticker_with_a_21_ticker_universe_returns_the_cap_error():
+    mc = TestClient(create_app(ManyProvider()))
+    base = _many(20)
+    scen = [{"ticker": "DEMO-P0", "weight": 1.0}, {"ticker": "NOSUCH", "weight": 0.0}]
+    r = mc.post("/api/portfolio/analyze", json={"holdings": base, "scenario": {"holdings": scen}})
+    assert r.status_code == 422
+    assert r.json()["error"]["issues"][0]["code"] == "scenario_universe"
+
+
+def test_lookup_uses_the_given_as_of():
+    default = client.get("/api/securities/lookup", params={"symbol": "DEMO-BROAD"}).json()
+    earlier = client.get(
+        "/api/securities/lookup", params={"symbol": "DEMO-BROAD", "as_of": "2026-06-30T18:00:00-04:00"}
+    ).json()
+    assert earlier["last_completed_session"] == "2026-06-30"
+    assert default["last_completed_session"] != earlier["last_completed_session"]
+    naive = client.get("/api/securities/lookup", params={"symbol": "DEMO-BROAD", "as_of": "2026-06-30T18:00:00"})
+    assert naive.status_code == 422

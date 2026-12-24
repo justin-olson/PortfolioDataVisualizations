@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 from datetime import datetime, timedelta, timezone
 
 import numpy as np
@@ -11,6 +13,8 @@ from .data_policy import (
     REMOVE_OR_REPLACE,
     DataIssue,
     DataPolicyError,
+    MIN_COMMON_RETURNS,
+    WINDOW_RETURNS,
     ReturnWindow,
     build_return_window,
 )
@@ -210,13 +214,7 @@ def _resolve_as_of(provider: PriceProvider, as_of: datetime | None) -> datetime:
     return as_of
 
 
-def load_window(
-    provider: PriceProvider, symbols: list[str], as_of: datetime
-) -> tuple[PriceBatch, ReturnWindow]:
-    """Fetch prices and apply the §5 policy; every per-symbol problem at once.
-
-    Raises DataPolicyError (or the provider's ProviderUnavailableError).
-    """
+def _fetch_batch(provider: PriceProvider, symbols: list[str], as_of: datetime) -> PriceBatch:
     try:
         last = cal.last_completed_session(as_of)
         cal.sessions_ending(last, 253)  # the whole window must be in calendar range
@@ -232,8 +230,11 @@ def load_window(
             ]
         ) from None
     start = last - timedelta(days=400)  # ample buffer before the anchor session
-    batch = provider.fetch(symbols, start, last)
+    return provider.fetch(symbols, start, last)
 
+
+def _window_from_batch(batch: PriceBatch, symbols: list[str], as_of: datetime) -> ReturnWindow:
+    """Apply the §5 policy to fetched prices; every per-symbol problem at once."""
     scope_issues = []
     for s in symbols:
         if s in batch.info and s in batch.adjusted_closes:
@@ -246,13 +247,89 @@ def load_window(
     except DataPolicyError as e:
         # One issue per symbol: an out-of-scope instrument is reported as that.
         err = DataPolicyError(scope_issues + [i for i in e.issues if i.symbol not in flagged])
+        err.common_returns = e.common_returns
         err.batch = batch
         raise err from None
     if scope_issues:
         err = DataPolicyError(scope_issues)
         err.batch = batch
         raise err
-    return batch, window
+    return window
+
+
+def load_window(
+    provider: PriceProvider, symbols: list[str], as_of: datetime
+) -> tuple[PriceBatch, ReturnWindow]:
+    """Fetch prices and apply the §5 policy; every per-symbol problem at once.
+
+    Raises DataPolicyError (or the provider's ProviderUnavailableError).
+    """
+    batch = _fetch_batch(provider, symbols, as_of)
+    return batch, _window_from_batch(batch, symbols, as_of)
+
+
+def _baseline_snapshot(provider: PriceProvider, symbols: list[str], window: ReturnWindow) -> str:
+    """Digest of the baseline's own estimate: its tickers, window and covariance.
+
+    It depends on the baseline alone (not on weights or on added tickers), so it
+    is the same for a plain analysis and for a scenario request on unchanged data,
+    and changes when the baseline's prices are revised.
+    """
+    cov = annualize_covariance(sample_covariance(window.returns))
+    payload = {
+        "symbols": list(symbols),
+        "provider": provider.provider_id,
+        "anchor_session": window.anchor_session.isoformat(),
+        "last_completed_session": window.last_session.isoformat(),
+        "first_return_date": window.return_dates[0].isoformat(),
+        "last_return_date": window.return_dates[-1].isoformat(),
+        "observations": window.observations,
+        "dropped_dates": [d.isoformat() for d in window.dropped_dates],
+        "covariance_annualized": cov.tolist(),
+    }
+    return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
+
+
+def _scenario_coverage_error(
+    batch: PriceBatch, base_symbols: list[str], added: list[str], as_of: datetime, e: DataPolicyError
+) -> DataPolicyError:
+    """Blame the added tickers when the baseline passes alone but the joint window fails.
+
+    Otherwise (the baseline itself fails, or the failure is not about joint coverage)
+    the original error is returned unchanged.
+    """
+    if not any(i.code == "insufficient_common_coverage" for i in e.issues):
+        return e
+    try:
+        _window_from_batch(batch, base_symbols, as_of)
+    except DataPolicyError:
+        return e
+    others = [i for i in e.issues if i.code != "insufficient_common_coverage"]
+    flagged = {i.symbol for i in others}
+    culprits: dict[str, int | None] = {}
+    for a in added:
+        if a in flagged:
+            continue
+        try:
+            _window_from_batch(batch, base_symbols + [a], as_of)
+        except DataPolicyError as e2:
+            if any(i.code == "insufficient_common_coverage" for i in e2.issues):
+                culprits[a] = e2.common_returns
+    if not culprits:  # only the added tickers together are too gappy
+        culprits = {a: e.common_returns for a in added if a not in flagged}
+    new = [
+        DataIssue(
+            a,
+            "scenario_coverage",
+            f"Adding {a} leaves {n} of {WINDOW_RETURNS} return dates with prices for every ticker "
+            f"(minimum {MIN_COMMON_RETURNS}).",
+            f"Remove {a} from the scenario, or choose another ticker.",
+        )
+        for a, n in culprits.items()
+    ]
+    err = DataPolicyError(others + new)
+    err.batch = getattr(e, "batch", None)
+    return err
 
 
 def check_symbol(provider: PriceProvider, symbol: str, as_of: datetime | None = None) -> dict:
@@ -305,14 +382,22 @@ def analyze(
         )
     base_by_sym = dict(zip(baseline.symbols, baseline.weights))
     base_w = np.array([base_by_sym.get(s, 0.0) for s in symbols])
-    batch, window = load_window(provider, symbols, as_of)
+    batch = _fetch_batch(provider, symbols, as_of)
+    try:
+        window = _window_from_batch(batch, symbols, as_of)
+    except DataPolicyError as e:
+        if added:
+            raise _scenario_coverage_error(batch, list(baseline.symbols), added, as_of, e) from None
+        raise
+    # The baseline's own window: the one a plain analysis of the baseline would use.
+    base_window = _window_from_batch(batch, list(baseline.symbols), as_of) if added else window
 
     S = annualize_covariance(sample_covariance(window.returns))
     base_risk = portfolio_risk_from_returns(base_w, window.returns)
 
     warnings: list[str] = []
     single = len(symbols) == 1
-    if single:
+    if len(baseline.symbols) == 1:
         warnings.append("One holding: pairwise correlation analytics are not shown.")
     if base_risk.risk_contribution_fraction is not None and any(
         f < 0 for f in base_risk.risk_contribution_fraction
@@ -349,11 +434,14 @@ def analyze(
         "correlation_unavailable_reason": "Correlation needs at least two holdings." if single else None,
         "baseline": _portfolio_block(symbols, base_risk),
         "scenario": None,
+        "baseline_snapshot": _baseline_snapshot(provider, list(baseline.symbols), base_window),
         "warnings": warnings,
     }
     # Forward forecast: the same EWMA estimate on the same window for every portfolio.
     base_fc = forecast_volatility_from_returns(base_w, window.returns)
-    _add_forecast(result["baseline"], base_fc, _forecast_scope_notes(symbols, base_w))
+    # Notes describe the baseline's own holdings; added tickers at 0% are not part of it.
+    base_own_w = np.array([base_by_sym[s] for s in baseline.symbols])
+    _add_forecast(result["baseline"], base_fc, _forecast_scope_notes(list(baseline.symbols), base_own_w))
 
     if scenario is not None:
         # Same universe, covariance estimate and window as the baseline. A baseline

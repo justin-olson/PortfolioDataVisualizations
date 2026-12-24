@@ -111,7 +111,17 @@ def create_app(provider=None, demo_provider=None) -> FastAPI:
         }
 
     @app.get("/api/securities/lookup")
-    def lookup(symbol: str = Query(min_length=1, max_length=20), source: Source | None = None):
+    def lookup(
+        symbol: str = Query(min_length=1, max_length=20),
+        source: Source | None = None,
+        as_of: datetime | None = Query(
+            default=None, description="Timezone-aware analysis time to check against; defaults to the provider's"
+        ),
+    ):
+        if as_of is not None and as_of.tzinfo is None:
+            return _error(422, "invalid_request", "as_of must include a timezone offset.",
+                          [{"symbol": None, "code": "invalid_request", "reason": "as_of has no timezone offset.",
+                            "remediation": "Send as_of with an offset, e.g. 2026-12-18T18:00:00-05:00."}])
         sym = normalize_ticker(symbol)
         if not TICKER_PATTERN.match(sym):
             return _error(422, "invalid_symbol", f"'{symbol}' is not a valid ticker symbol.",
@@ -119,7 +129,7 @@ def create_app(provider=None, demo_provider=None) -> FastAPI:
                             "reason": f"'{symbol}' is not a valid ticker symbol.",
                             "remediation": "Enter a US ticker symbol such as SPY or BRK-B."}])
         try:
-            return check_symbol(pick(source), sym)
+            return check_symbol(pick(source), sym, as_of)
         except ProviderUnavailableError as e:
             return _provider_error(e)
 
