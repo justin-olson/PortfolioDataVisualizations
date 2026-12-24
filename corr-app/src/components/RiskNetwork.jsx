@@ -1062,11 +1062,14 @@ export default function RiskNetwork({ symbols, correlation, reason, block, selec
                 <th scope="row">{c.title}</th>
                 <td className="c-holdings" data-label="Holdings">
                   {c.members.map((m, i) => (
-                    <span key={m} className="ticker-item">
-                      <button type="button" className="link" aria-pressed={sel === m} onClick={() => toggle(m)}>
-                        {m}
-                      </button>
-                      {i < c.members.length - 1 && ', '}
+                    <span key={m}>
+                      <span className="ticker-item">
+                        <button type="button" className="link" aria-pressed={sel === m} onClick={() => toggle(m)}>
+                          {m}
+                        </button>
+                        {i < c.members.length - 1 && ','}
+                      </span>
+                      {i < c.members.length - 1 && ' '}
                     </span>
                   ))}
                 </td>
