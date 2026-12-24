@@ -229,6 +229,83 @@ export function layout(net, width, focus = null) {
   return { nodes, cells, height: Math.max(120, y - GAP + 4) };
 }
 
+// Put dragged holdings back at their remembered spot in a fresh layout. A pin
+// is the holding's cell and its position (u, v) inside its own drag bounds.
+// The other holdings of that cell settle around it with the same forces and
+// clamp as the live simulation, so the result is the end state the animation
+// moves to. layout() itself stays pure; this runs on its fresh result.
+const SETTLE_TICKS = 150;
+function settle(nodes, pins) {
+  const cellsWithPin = new Set();
+  for (const n of nodes) {
+    n.plainX = n.homeX; // where Reset layout returns to
+    n.plainY = n.homeY;
+    const p = pins.get(n.id);
+    if (!p || p.cell !== n.cell) continue;
+    n.fx = n.bx0 + p.u * (n.bx1 - n.bx0);
+    n.fy = n.by0 + p.v * (n.by1 - n.by0);
+    n.x = n.fx;
+    n.y = n.fy;
+    cellsWithPin.add(n.cell);
+  }
+  if (!cellsWithPin.size) return;
+  // Pinned holdings are fixed, so collide cannot part two of them: push
+  // overlapping pinned pairs of a cell apart (half the overlap each, along the
+  // line between their centres) before the others settle.
+  const pinned = nodes.filter((n) => n.fx != null);
+  for (let pass = 0; pass < 20; pass += 1) {
+    let moved = false;
+    for (let i = 0; i < pinned.length; i += 1) {
+      for (let j = i + 1; j < pinned.length; j += 1) {
+        const a = pinned[i];
+        const b = pinned[j];
+        if (a.cell !== b.cell) continue;
+        let dx = b.fx - a.fx;
+        let dy = b.fy - a.fy;
+        let dist = Math.hypot(dx, dy);
+        const gap = a.foot + b.foot - dist;
+        if (gap <= 0.01) continue;
+        if (dist < 1e-6) {
+          dx = 1;
+          dy = 0;
+          dist = 1;
+        }
+        const ux = dx / dist;
+        const uy = dy / dist;
+        a.fx = Math.max(a.bx0, Math.min(a.bx1, a.fx - (ux * gap) / 2));
+        a.fy = Math.max(a.by0, Math.min(a.by1, a.fy - (uy * gap) / 2));
+        b.fx = Math.max(b.bx0, Math.min(b.bx1, b.fx + (ux * gap) / 2));
+        b.fy = Math.max(b.by0, Math.min(b.by1, b.fy + (uy * gap) / 2));
+        moved = true;
+      }
+    }
+    if (!moved) break;
+  }
+  for (const n of pinned) {
+    n.x = n.fx;
+    n.y = n.fy;
+  }
+  const group = nodes.filter((n) => cellsWithPin.has(n.cell));
+  const sim = forceSimulation(group)
+    .force('x', forceX((d) => d.plainX).strength(0.12))
+    .force('y', forceY((d) => d.plainY).strength(0.12))
+    .force('collide', forceCollide((d) => d.foot).strength(1).iterations(3))
+    .stop();
+  for (let i = 0; i < SETTLE_TICKS; i += 1) {
+    sim.tick();
+    for (const d of group) {
+      d.x = Math.max(d.bx0, Math.min(d.bx1, d.x));
+      d.y = Math.max(d.by0, Math.min(d.by1, d.y));
+    }
+  }
+  for (const d of group) {
+    d.homeX = d.x;
+    d.homeY = d.y;
+    d.vx = 0;
+    d.vy = 0;
+  }
+}
+
 // While a change of sizing animates, circles are drawn at an in-between
 // radius (rd) and keep their old label placement until halfway (insideD).
 const drawnR = (n) => n.rd ?? n.r;
@@ -282,8 +359,22 @@ export default function RiskNetwork({ symbols, correlation, reason, block, selec
     focus ? [focus.id, symbols.map((s) => focus.rho[s])] : null,
     width,
   ]);
-  const { nodes, cells, height } = useMemo(() => layout(net, width, focus), // eslint-disable-line react-hooks/exhaustive-deps
-    [layoutKey]);
+  // Dragged holdings are remembered per holding (cell and relative spot) and
+  // outlive each layout. A new analysis (new symbols or correlation) clears
+  // them: group ids are not stable across analyses.
+  const pinsRef = useRef(new Map());
+  const analysisRef = useRef({ symbols, correlation, epoch: 0 });
+  if (analysisRef.current.symbols !== symbols || analysisRef.current.correlation !== correlation) {
+    analysisRef.current = { symbols, correlation, epoch: analysisRef.current.epoch + 1 };
+    pinsRef.current = new Map();
+  }
+  const pinEpoch = analysisRef.current.epoch;
+  const { nodes, cells, height } = useMemo(() => {
+    const result = layout(net, width, focus);
+    settle(result.nodes, pinsRef.current);
+    return result;
+  }, // eslint-disable-line react-hooks/exhaustive-deps
+  [layoutKey, pinEpoch]);
 
   // When the layout changes (a holding is selected or cleared, the data or
   // the width changes), move every circle from where it is drawn now to its
@@ -461,6 +552,11 @@ export default function RiskNetwork({ symbols, correlation, reason, block, selec
     const n = pos[d.id];
     n.fx = Math.max(n.bx0, Math.min(n.bx1, x));
     n.fy = Math.max(n.by0, Math.min(n.by1, y));
+    pinsRef.current.set(d.id, {
+      cell: n.cell,
+      u: n.bx1 > n.bx0 ? (n.fx - n.bx0) / (n.bx1 - n.bx0) : 0.5,
+      v: n.by1 > n.by0 ? (n.fy - n.by0) / (n.by1 - n.by0) : 0.5,
+    });
     simRef.current?.alpha(0.3).restart();
   }
 
@@ -476,10 +572,16 @@ export default function RiskNetwork({ symbols, correlation, reason, block, selec
 
   function resetLayout() {
     tweenRef.current?.();
+    pinsRef.current = new Map();
     for (const n of nodes) {
       n.fx = null;
       n.fy = null;
+      n.homeX = n.plainX;
+      n.homeY = n.plainY;
     }
+    // d3 reads an accessor's targets once; setting it again re-reads the homes.
+    simRef.current?.force('x')?.x((d) => d.homeX);
+    simRef.current?.force('y')?.y((d) => d.homeY);
     simRef.current?.alpha(0.6).restart();
   }
 
