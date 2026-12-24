@@ -561,7 +561,11 @@ export default function RiskNetwork({ symbols, correlation, reason, block, selec
             <span>
               Circle area now shows each holding's correlation with <strong>{sel}</strong>, with the value under
               each name; {sel} is drawn at full size (a correlation of 1) for reference.
-              {hiddenLines > 0 ? ' On a narrow screen, lines are drawn only to holdings under the same heading.' : ''}
+              {hiddenLines > 0
+                ? ` On a narrow screen, lines are drawn only to holdings under the same heading; ${hiddenLines} ${
+                    hiddenLines === 1 ? 'line to another heading is' : 'lines to other headings are'
+                  } hidden.`
+                : ''}
             </span>
             <button type="button" className="link" onClick={() => onSelect(null)}>
               Clear selection

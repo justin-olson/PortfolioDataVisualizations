@@ -206,7 +206,7 @@ describe('RiskNetwork', () => {
     block: { holdings: [h('A', 0.05, 0.25), h('B', 0.05, 0.25), h('C', 0.05, 0.25), h('D', 0.05, 0.25)] },
     onSelect: () => {},
   };
-  const NARROW_NOTE = /On a narrow screen, lines are drawn only to holdings under the same heading/;
+  const NARROW_NOTE = /On a narrow screen, lines are drawn only to holdings under the same heading; \d+ lines? to /;
 
   it('draws selected-holding lines only under the same heading when the groups stack', () => {
     motion(true);
@@ -224,6 +224,23 @@ describe('RiskNetwork', () => {
     expect(node('C')).not.toHaveClass('dim');
     expect(node('D')).toHaveClass('dim');
     expect(screen.getByText(NARROW_NOTE)).toBeInTheDocument();
+    expect(screen.getByText(/; 1 line to another heading is hidden\./)).toBeInTheDocument();
+  });
+
+  it('counts several hidden lines in the plural', () => {
+    motion(true);
+    // A correlates 0.9 with B (same group) and 0.8 / -0.7 with C, D (other group).
+    const many = {
+      ...twoGroups,
+      correlation: [
+        [1, 0.9, 0.8, -0.7],
+        [0.9, 1, 0.1, 0.1],
+        [0.8, 0.1, 1, 0.9],
+        [-0.7, 0.1, 0.9, 1],
+      ],
+    };
+    render(<RiskNetwork {...many} selected="A" />);
+    expect(screen.getByText(/; 2 lines to other headings are hidden\./)).toBeInTheDocument();
   });
 
   it('draws the line across groups when the groups sit side by side', () => {
