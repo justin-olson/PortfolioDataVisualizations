@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { lookupSymbol } from '../api.js';
 import { MAX_HOLDINGS } from '../examples.js';
 import { formatPct, formatPp, normalizeWeights, parsePct, totalIsValid, totalPct } from '../weights.js';
@@ -44,6 +44,7 @@ export default function WhatIf({
   onAdd,
   onRemoveAdded,
   onReset,
+  main,
   result,
   pending,
   error,
@@ -54,6 +55,14 @@ export default function WhatIf({
   const [draft, setDraft] = useState('');
   const [addStatus, setAddStatus] = useState(null); // {state: 'checking'|'error', message}
   const addSeq = useRef(0);
+  // A lookup still pending when this panel goes away (unmount, or a new
+  // analysis remounts it via its key) must not add a ticker to what follows.
+  useEffect(() => {
+    const seq = addSeq;
+    return () => {
+      seq.current += 1;
+    };
+  }, []);
   const symbols = [...baseSymbols, ...added];
   const values = symbols.map((s) => parsePct(weights[s]));
   const valid = totalIsValid(values);
@@ -82,20 +91,37 @@ export default function WhatIf({
       ].filter(Boolean)
     : [];
   const scenScope = fc && show && fc.scen ? (scen.forecast_scope_notes ?? []) : [];
-  // Adding tickers moves both columns onto a joint window, which can change
-  // Current itself; say so rather than let two figures quietly differ.
+  // With tickers added, both columns use the window on which every ticker has
+  // prices. Say whether Current differs from the main analysis above, by
+  // comparing the window, the historical volatility and the forecast; the
+  // cause is not asserted.
   let disclosure = null;
   if (show && (scen.added_symbols?.length ?? 0) > 0) {
     const d = result.data;
-    const jointVol = baseline.volatility;
-    const mainVol = shownBaseline.volatility;
-    const changed = Math.abs(jointVol - mainVol) * 100 > DISCLOSURE_THRESHOLD_PP;
-    disclosure =
+    const md = main?.data ?? d;
+    const sameWindow =
+      d.observations === md.observations &&
+      d.first_return_date === md.first_return_date &&
+      d.last_return_date === md.last_return_date &&
+      JSON.stringify(d.dropped_dates) === JSON.stringify(md.dropped_dates);
+    const jointFc = baseline.forecast?.horizon_volatility;
+    const mainFc = shownBaseline.forecast?.horizon_volatility;
+    const far = (a, b) => Math.abs(a - b) * 100 > DISCLOSURE_THRESHOLD_PP;
+    const fcSame =
+      jointFc === undefined || jointFc === null || mainFc === undefined || mainFc === null
+        ? (jointFc ?? null) === (mainFc ?? null)
+        : !far(jointFc, mainFc);
+    const unchanged = sameWindow && !far(baseline.volatility, shownBaseline.volatility) && fcSame;
+    const use =
       `Both columns use the ${d.observations} trading days (${d.first_return_date} to ${d.last_return_date}) ` +
-      `on which all ${result.symbols.length} tickers have prices` +
-      (changed
-        ? `, so Current here is ${formatPct(jointVol, 2)}, not the ${formatPct(mainVol, 2)} shown above.`
-        : '. Current is unchanged.');
+      `on which all ${result.symbols.length} tickers have prices.`;
+    const here = [`${formatPct(baseline.volatility, 2)} historical`];
+    const above = [formatPct(shownBaseline.volatility, 2)];
+    if (jointFc != null) here.push(`${formatPct(jointFc, 2)} forecast`);
+    if (mainFc != null) above.push(formatPct(mainFc, 2));
+    disclosure = unchanged
+      ? `${use} Current is unchanged.`
+      : `${use} Current here is ${here.join(' and ')}, not the ${above.join(' and ')} shown above.`;
   }
 
   // Default target for the remainder: the largest other holding.
@@ -122,7 +148,7 @@ export default function WhatIf({
       return refuse(`The scenario can have at most ${MAX_HOLDINGS} tickers in total.`);
     }
     const seq = ++addSeq.current;
-    setAddStatus({ state: 'checking' });
+    setAddStatus({ state: 'checking', message: `Checking ${sym}…` });
     try {
       const res = await lookupSymbol(sym, source);
       if (addSeq.current !== seq) return;
@@ -132,14 +158,22 @@ export default function WhatIf({
       }
       onAdd(sym);
       setDraft('');
-      setAddStatus(null);
+      setAddStatus({ state: 'ok', message: `${sym} added at 0%.` });
     } catch (err) {
       if (addSeq.current !== seq) return;
       refuse(err.message || `Could not check ${sym}.`);
     }
   }
 
+  function reset() {
+    addSeq.current += 1; // drop any pending lookup
+    setDraft('');
+    setAddStatus(null);
+    onReset();
+  }
+
   function removeRow(sym) {
+    setAddStatus(null); // an earlier "added" or error message no longer applies
     if (added.includes(sym)) onRemoveAdded(sym);
     else edit(sym, '0');
   }
@@ -163,7 +197,7 @@ export default function WhatIf({
     <section className="panel" aria-labelledby="whatif-h">
       <div className="panel-head">
         <h2 id="whatif-h">What if I resize, add or remove holdings?</h2>
-        <button type="button" className="link" onClick={onReset} disabled={disabled}>
+        <button type="button" className="link" onClick={reset} disabled={disabled}>
           Reset to current weights
         </button>
       </div>
@@ -340,8 +374,8 @@ export default function WhatIf({
                     <button
                       type="button"
                       className="icon"
-                      aria-label={`Remove ${s} from the scenario`}
-                      disabled={disabled}
+                      aria-label={isAdded ? `Remove ${s} from the scenario` : `Set ${s} to 0% in the scenario`}
+                      disabled={disabled || (!isAdded && parsePct(weights[s]) === 0)}
                       onClick={() => removeRow(s)}
                     >
                       ×
@@ -380,12 +414,13 @@ export default function WhatIf({
         <button type="submit" disabled={disabled || addStatus?.state === 'checking'}>
           Add a ticker
         </button>
-        {addStatus?.state === 'checking' && <span className="lookup muted">Checking…</span>}
-        {addStatus?.state === 'error' && (
-          <span className="lookup bad" role="status">
-            ⚠ {addStatus.message}
-          </span>
-        )}
+        <span
+          role="status"
+          aria-live="polite"
+          className={`lookup ${addStatus?.state === 'error' ? 'bad' : addStatus?.state === 'ok' ? 'ok' : 'muted'}`}
+        >
+          {addStatus?.state === 'error' ? `⚠ ${addStatus.message}` : (addStatus?.message ?? '')}
+        </span>
       </form>
       <p className="hint">
         Bold rows changed their contribution by at least 0.25 pp. Contributions use the historical estimate. Lower

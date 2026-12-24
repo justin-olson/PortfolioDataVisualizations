@@ -74,6 +74,7 @@ export default function App() {
   const [addedTickers, setAddedTickers] = useState([]); // scenario-only tickers, in the order added
   const [scen, setScen] = useState({ key: null, result: null, error: null });
   const lookupSeq = useRef({});
+  const runCount = useRef(0);
   const resultsRef = useRef(null);
   const [scrollToResults, setScrollToResults] = useState(false);
 
@@ -110,7 +111,7 @@ export default function App() {
     setError(null);
     try {
       const result = await analyzePortfolio({ holdings, source: src });
-      setAnalysis({ result, holdings, source: src, key: keyOf(holdings, src) });
+      setAnalysis({ id: ++runCount.current, result, holdings, source: src, key: keyOf(holdings, src) });
       setRevised(false);
       setSelected(null);
       setScenWeights(Object.fromEntries(rowsToRun.map((r) => [norm(r.ticker), String(r.weight).trim()])));
@@ -356,6 +357,8 @@ export default function App() {
                 onSelect={setSelected}
               />
               <WhatIf
+                key={analysis.id}
+                main={result}
                 baseline={result.baseline}
                 forecastModel={result.forecast_model}
                 symbols={result.symbols}

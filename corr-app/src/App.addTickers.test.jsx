@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import App from './App.jsx';
 import fixtures from './test/fixtures/demo-responses.json';
 import { formatPct } from './weights.js';
@@ -14,10 +14,11 @@ function jsonResponse(status, body) {
   return Promise.resolve({ ok: status < 400, status, json: () => Promise.resolve(body) });
 }
 
-function withAdded(volatilityShift = 0) {
+function withAdded({ volShift = 0, fcShift = 0, sameWindow = false } = {}) {
   const r = structuredClone(fixtures.scenario);
   r.symbols = [...r.symbols, GOLD];
-  r.baseline.volatility += volatilityShift;
+  r.baseline.volatility += volShift;
+  if (fcShift) r.baseline.forecast.horizon_volatility += fcShift;
   r.baseline.holdings.push({
     ticker: GOLD,
     weight: 0,
@@ -34,9 +35,19 @@ function withAdded(volatilityShift = 0) {
   });
   r.scenario.risk_contribution_change[GOLD] = 0.004;
   r.scenario.added_symbols = [GOLD];
-  r.data.observations = 248;
-  r.data.first_return_date = '2026-01-05';
-  r.data.last_return_date = '2026-12-18';
+  if (sameWindow) {
+    const d = fixtures.analyze.data;
+    Object.assign(r.data, {
+      observations: d.observations,
+      first_return_date: d.first_return_date,
+      last_return_date: d.last_return_date,
+      dropped_dates: d.dropped_dates,
+    });
+  } else {
+    r.data.observations = 248;
+    r.data.first_return_date = '2026-01-05';
+    r.data.last_return_date = '2026-12-18';
+  }
   return r;
 }
 
@@ -92,7 +103,7 @@ describe('adding and removing tickers in the what-if', () => {
   it('looks the ticker up, adds it at 0% and sends it in the scenario', async () => {
     await analyze();
     await addTicker(' demo-gold ');
-    expect(screen.getByText('Checking…')).toBeInTheDocument();
+    expect(screen.getByRole('status')).toHaveTextContent('Checking DEMO-GOLD…');
     const input = await screen.findByLabelText(`Scenario weight for ${GOLD} (%)`);
     expect(input).toHaveValue('0');
     expect(lookupCalls()).toHaveLength(1);
@@ -156,13 +167,16 @@ describe('adding and removing tickers in the what-if', () => {
     await analyze();
     await addTicker();
     await screen.findByLabelText(`Scenario weight for ${GOLD} (%)`);
+    expect(screen.getByRole('status')).toHaveTextContent('DEMO-GOLD added at 0%.');
     fireEvent.click(screen.getByRole('button', { name: `Remove ${GOLD} from the scenario` }));
     expect(screen.queryByLabelText(`Scenario weight for ${GOLD} (%)`)).not.toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Remove DEMO-TECHA from the scenario' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Set DEMO-TECHA to 0% in the scenario' }));
     // The current holding stays as a row, at 0%.
     expect(screen.getByLabelText('Scenario weight for DEMO-TECHA (%)')).toHaveValue('0');
     expect(screen.getByText(/Scenario weights total 80\.00%/)).toBeInTheDocument();
+    // Nothing left to set on a holding already at 0%.
+    expect(screen.getByRole('button', { name: 'Set DEMO-TECHA to 0% in the scenario' })).toBeDisabled();
   });
 
   it('reset and a new analysis clear added tickers', async () => {
@@ -194,25 +208,43 @@ describe('adding and removing tickers in the what-if', () => {
 });
 
 describe('disclosure and estimate mixing with added tickers', () => {
-  it('says Current changed when the joint window moves the baseline', async () => {
-    const shifted = withAdded(0.002); // 0.2 pp
+  it('states the facts when the window and Current differ', async () => {
+    const shifted = withAdded({ volShift: 0.002, fcShift: 0.001 });
     scenarioReply = () => jsonResponse(200, shifted);
     await analyze();
     await addTicker();
     const main = formatPct(fixtures.analyze.baseline.volatility, 2);
     const here = formatPct(shifted.baseline.volatility, 2);
+    const fcHere = formatPct(shifted.baseline.forecast.horizon_volatility, 2);
+    const fcMain = formatPct(fixtures.analyze.baseline.forecast.horizon_volatility, 2);
     const note = await screen.findByText(/Both columns use the 248 trading days/, {}, T);
     expect(note).toHaveTextContent('(2026-01-05 to 2026-12-18)');
     expect(note).toHaveTextContent(`all ${shifted.symbols.length} tickers have prices`);
-    expect(note).toHaveTextContent(`so Current here is ${here}, not the ${main} shown above.`);
+    expect(note).toHaveTextContent(
+      `Current here is ${here} historical and ${fcHere} forecast, not the ${main} and ${fcMain} shown above.`,
+    );
+    expect(note).not.toHaveTextContent('so Current');
     expect(note).not.toHaveTextContent('Current is unchanged');
   });
 
-  it('says Current is unchanged when it is the same', async () => {
+  it('says Current is unchanged only when window, volatility and forecast all match', async () => {
+    scenarioReply = () => jsonResponse(200, withAdded({ sameWindow: true }));
     await analyze();
     await addTicker();
-    const note = await screen.findByText(/Both columns use the 248 trading days/, {}, T);
+    const note = await screen.findByText(/Both columns use the \d+ trading days/, {}, T);
     expect(note).toHaveTextContent('on which all 6 tickers have prices. Current is unchanged.');
+  });
+
+  it('does not say unchanged when only the forecast differs', async () => {
+    scenarioReply = () => jsonResponse(200, withAdded({ sameWindow: true, fcShift: 0.001 }));
+    await analyze();
+    await addTicker();
+    const note = await screen.findByText(/Both columns use the \d+ trading days/, {}, T);
+    expect(note).not.toHaveTextContent('Current is unchanged');
+    expect(note).toHaveTextContent('Current here is');
+    expect(note).toHaveTextContent(
+      `${formatPct(fixtures.analyze.baseline.forecast.horizon_volatility + 0.001, 2)} forecast`,
+    );
   });
 
   it('does not replace the main analysis or show a revised banner when tickers are added', async () => {
@@ -221,16 +253,18 @@ describe('disclosure and estimate mixing with added tickers', () => {
     [S[0][0], S[1][1]] = [S[1][1], S[0][0]]; // a different estimate, as a joint window gives
     scenarioReply = () => jsonResponse(200, other);
     await analyze();
-    const summaryBefore = screen.getAllByText(formatPct(fixtures.analyze.baseline.volatility)).length;
+    const summary = () => screen.getByRole('heading', { name: 'Where the risk comes from' }).closest('section').textContent;
+    const hero = () => document.querySelector('.hero-value').closest('section').textContent;
+    const summaryBefore = hero();
+    const tableBefore = summary();
     await addTicker();
     await screen.findByText(/Both columns use the 248 trading days/, {}, T);
     expect(screen.queryByText(/Prices were revised by the data provider/)).not.toBeInTheDocument();
     // The risk table is still the 5-holding main analysis.
     const table = screen.getByRole('heading', { name: 'Where the risk comes from' }).closest('section');
     expect(within(table).queryByText(GOLD)).not.toBeInTheDocument();
-    expect(screen.getAllByText(formatPct(fixtures.analyze.baseline.volatility)).length).toBeGreaterThanOrEqual(
-      summaryBefore,
-    );
+    expect(hero()).toBe(summaryBefore);
+    expect(summary()).toBe(tableBefore);
   });
 
   it('lists each failing symbol, reason and remediation when the scenario fails', async () => {
@@ -256,5 +290,45 @@ describe('disclosure and estimate mixing with added tickers', () => {
     expect(alert).toHaveTextContent(`${GOLD}: ${GOLD} has insufficient available history. Remove it from the scenario.`);
     // The main analysis stays.
     expect(screen.getByText(fixtures.analyze.model.label)).toBeInTheDocument();
+  });
+});
+
+describe('a lookup that resolves late', () => {
+  function deferLookup() {
+    let resolve;
+    const pending = new Promise((r) => {
+      resolve = r;
+    });
+    lookupReply = () => pending;
+    return () => resolve({ ok: true, status: 200, json: () => Promise.resolve({ valid: true, name: 'x', issues: [] }) });
+  }
+
+  it('does not add a ticker to a newer analysis', async () => {
+    await analyze();
+    const finish = deferLookup();
+    await addTicker('TLT');
+    expect(screen.getByRole('status')).toHaveTextContent('Checking TLT…');
+    fireEvent.change(screen.getByLabelText('Ticker 1'), { target: { value: 'DEMO-BROAD' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Analyze risk' }));
+    await waitFor(() => expect(calls.filter((c) => c.url === '/api/portfolio/analyze' && !c.body.scenario)).toHaveLength(2));
+    await act(async () => {}); // let the new analysis render and replace the panel
+    await act(async () => {
+      finish();
+    });
+    expect(screen.queryByLabelText('Scenario weight for TLT (%)')).not.toBeInTheDocument();
+    expect(screen.getByRole('status')).toHaveTextContent('');
+  });
+
+  it('does not add a ticker after Reset', async () => {
+    await analyze();
+    const finish = deferLookup();
+    await addTicker('TLT');
+    fireEvent.click(screen.getByText('Reset to current weights'));
+    await act(async () => {
+      finish();
+    });
+    expect(screen.queryByLabelText('Scenario weight for TLT (%)')).not.toBeInTheDocument();
+    expect(screen.getByRole('status')).toHaveTextContent('');
+    expect(screen.getByLabelText('Ticker to add to the scenario')).toHaveValue('');
   });
 });
