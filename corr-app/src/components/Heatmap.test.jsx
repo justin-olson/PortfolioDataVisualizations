@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
-import Heatmap from './Heatmap.jsx';
+import Heatmap, { inkFor } from './Heatmap.jsx';
 import RiskTable from './RiskTable.jsx';
 import fixtures from '../test/fixtures/demo-responses.json';
 
@@ -110,5 +110,26 @@ describe('stacked-table labels', () => {
     for (const l of labels) expect(headers).toContain(l);
     // The bars cell is the one without a label (decorative).
     expect(row.querySelector('td.c-bars').hasAttribute('data-label')).toBe(false);
+  });
+});
+
+describe('heatmap cell ink', () => {
+  const lum = (hex) => {
+    const n = parseInt(hex.slice(1), 16);
+    const ch = [n >> 16, (n >> 8) & 255, n & 255].map((v) => {
+      const x = v / 255;
+      return x <= 0.03928 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * ch[0] + 0.7152 * ch[1] + 0.0722 * ch[2];
+  };
+  it('reaches 4.5:1 on every grey fill, in both schemes', () => {
+    for (const scheme of ['light', 'dark']) {
+      for (let v = 0; v < 256; v++) {
+        const fill = `#${v.toString(16).padStart(2, '0').repeat(3)}`;
+        const a = lum(fill);
+        const b = lum(inkFor(fill, scheme));
+        expect((Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05)).toBeGreaterThanOrEqual(4.5);
+      }
+    }
   });
 });
