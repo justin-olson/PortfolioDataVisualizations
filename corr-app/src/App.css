@@ -740,6 +740,19 @@ thead th {
   font: inherit;
 }
 
+.whatif-add {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin: 10px 0;
+}
+
+.whatif-add input {
+  width: 12rem;
+  max-width: 100%;
+}
+
 .pair-detail .pair-head {
   display: flex;
   gap: 12px;

@@ -28,7 +28,7 @@ from .portfolio import (
 from .providers import FixtureProvider, ProviderUnavailableError
 from .yahoo import YFinanceProvider
 
-API_VERSION = "0.2.0"
+API_VERSION = "0.3.0"
 Source = Literal["market", "demo"]
 
 

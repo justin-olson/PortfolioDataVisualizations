@@ -35,7 +35,7 @@ Forecast far above historical · Apple/Microsoft outside the tech group · bench
 | Correlated-groups view | | | |
 | Forecast display | | | |
 | Benchmark scope notes | | | |
-| Add/remove tickers in the what-if | | | |
+| Add/remove tickers in the what-if (built; found, used, joint-window note understood) | | | |
 | CSV import/export, saved portfolios | | | |
 | 50 holdings | | | |
 

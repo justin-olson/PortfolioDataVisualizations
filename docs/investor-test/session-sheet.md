@@ -28,7 +28,8 @@ Outcome: ✓ correct without help · ◐ partly or with an assist · ✗ not ans
 
 1. Forecast (18.8% / 9.1% / 31.4%):
 2. Benchmark notes:
-3. Missing (unprompted first, then ticker add/remove · import/save · more than 20 positions):
+3. Missing (unprompted first, then import/save · more than 20 positions):
+   Add/remove in the what-if (found unprompted? used? added a ticker? understood the joint-window note?):
 4. Groups view, would they miss it:
 5. New beyond a correlation table; usefulness 1–5:
 6. Didn't trust / looked wrong:

@@ -87,10 +87,102 @@ def test_scenario_uses_same_matrix_and_leaves_baseline_unchanged():
     assert j["scenario"]["volatility_change"] < 0
 
 
-def test_scenario_must_match_universe():
-    r = post({"holdings": BASE, "scenario": {"holdings": BASE[:-1] + [{"ticker": "DEMO-GOLD", "weight": 0.05}]}})
+def with_scenario(scen):
+    return post({"holdings": BASE, "scenario": {"holdings": scen}})
+
+
+GOLD = {"ticker": "DEMO-GOLD", "weight": 0.10}
+
+
+def test_scenario_can_add_a_ticker():
+    alone = post({"holdings": BASE}).json()
+    scen = [dict(h) for h in BASE]
+    scen[0]["weight"] = 0.30
+    scen.append(GOLD)
+    r = with_scenario(scen)
+    assert r.status_code == 200
+    j = r.json()
+    assert j["symbols"] == [h["ticker"] for h in BASE] + ["DEMO-GOLD"]
+    assert j["scenario"]["added_symbols"] == ["DEMO-GOLD"]
+    gold_base = j["baseline"]["holdings"][-1]
+    assert gold_base["ticker"] == "DEMO-GOLD"
+    assert gold_base["weight"] == 0 and gold_base["risk_contribution"] == pytest.approx(0, abs=1e-15)
+    S = np.array(j["covariance_annualized"])
+    ws = np.array([h["weight"] for h in scen])
+    assert j["scenario"]["volatility"] == pytest.approx(math.sqrt(ws @ S @ ws), rel=1e-12)
+    assert j["baseline"]["volatility"] == pytest.approx(alone["baseline"]["volatility"], rel=1e-12)
+    assert j["data"]["observations"] == alone["data"]["observations"]
+    assert j["scenario"]["holdings"][-1]["weight"] == pytest.approx(0.10)
+
+
+def test_no_added_symbols_means_empty_list():
+    j = with_scenario(BASE[::-1]).json()
+    assert j["scenario"]["added_symbols"] == []
+    assert j["symbols"] == [h["ticker"] for h in BASE]
+
+
+def test_omitted_baseline_ticker_counts_as_zero():
+    omitted = [dict(h) for h in BASE[:-1]]
+    omitted[0]["weight"] = 0.45  # sums to 1 without DEMO-SMALL
+    explicit = omitted + [{"ticker": "DEMO-SMALL", "weight": 0.0}]
+    a = with_scenario(omitted)
+    b = with_scenario(explicit)
+    assert a.status_code == 200
+    assert a.json() == b.json()
+    assert a.json()["scenario"]["holdings"][-1]["weight"] == 0
+
+
+def test_universe_above_limit_is_rejected():
+    r = with_scenario([{"ticker": f"DEMO-X{i}", "weight": 1 / 16} for i in range(16)])
     assert r.status_code == 422
-    assert r.json()["error"]["issues"][0]["code"] == "scenario_universe"
+    issue = r.json()["error"]["issues"][0]
+    assert issue["code"] == "scenario_universe"
+    assert "21" in issue["reason"] and "20" in issue["reason"]
+    assert issue["remediation"]
+
+
+@pytest.mark.parametrize(
+    "ticker,code",
+    [("DEMO-NEWFUND", "insufficient_history"), ("DEMO-EURO", "unsupported_currency")],
+)
+def test_added_ticker_data_problem_names_the_symbol(ticker, code):
+    r = with_scenario([dict(h) for h in BASE] + [{"ticker": ticker, "weight": 0.0}])
+    assert r.status_code == 422
+    err = r.json()["error"]
+    assert err["code"] == "data_unavailable"
+    assert {(i["symbol"], i["code"]) for i in err["issues"]} == {(ticker, code)}
+    assert all(i["remediation"] for i in err["issues"])
+
+
+class GappyProvider(FixtureProvider):
+    """DEMO-GOLD misses a few closes: enough to pass the coverage rule, not to be complete."""
+
+    GAPS = 4
+
+    def fetch(self, symbols, start, end):
+        batch = super().fetch(symbols, start, end)
+        if "DEMO-GOLD" in batch.adjusted_closes:
+            s = batch.adjusted_closes["DEMO-GOLD"]
+            batch.adjusted_closes["DEMO-GOLD"] = s.drop(s.index[-40:-40 + self.GAPS])
+        return batch
+
+
+def test_joint_window_can_change_the_baseline():
+    gc = TestClient(create_app(GappyProvider()))
+    scen = [dict(h) for h in BASE] + [GOLD]
+    scen[0]["weight"] = 0.30
+    body = {"holdings": BASE, "scenario": {"holdings": scen}}
+    joint = gc.post("/api/portfolio/analyze", json=body)
+    assert joint.status_code == 200
+    j = joint.json()
+    plain = gc.post("/api/portfolio/analyze", json={"holdings": BASE}).json()
+    at_zero = gc.post(
+        "/api/portfolio/analyze", json={"holdings": BASE + [{"ticker": "DEMO-GOLD", "weight": 0.0}]}
+    ).json()
+    assert j["data"]["observations"] < plain["data"]["observations"]
+    assert j["data"]["observations"] == at_zero["data"]["observations"]
+    assert j["baseline"] == at_zero["baseline"]
+    assert j["baseline"]["volatility"] != plain["baseline"]["volatility"]
 
 
 def test_single_holding_suppresses_pairwise():

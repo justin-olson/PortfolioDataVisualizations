@@ -14,7 +14,7 @@ from .data_policy import (
     ReturnWindow,
     build_return_window,
 )
-from .portfolio import WEIGHT_SUM_TOLERANCE, Portfolio, InputIssue, PortfolioInputError
+from .portfolio import MAX_HOLDINGS, WEIGHT_SUM_TOLERANCE, Portfolio, InputIssue, PortfolioInputError
 from .providers import PriceBatch, PriceProvider, instrument_issue
 from .risk import (
     EWMA_INIT_RETURNS,
@@ -289,22 +289,26 @@ def analyze(
     scenario: Portfolio | None = None,
     as_of: datetime | None = None,
 ) -> dict:
-    if scenario is not None and sorted(scenario.symbols) != sorted(baseline.symbols):
+    as_of = _resolve_as_of(provider, as_of)
+    # Universe: the baseline tickers in order, then scenario-only tickers in scenario order.
+    added = [s for s in scenario.symbols if s not in baseline.symbols] if scenario is not None else []
+    symbols = list(baseline.symbols) + added
+    if len(symbols) > MAX_HOLDINGS:
         raise PortfolioInputError(
             [
                 InputIssue(
                     "scenario_universe",
-                    "Scenario must use exactly the same tickers as the baseline "
-                    "(set a weight to 0 instead of removing a holding).",
+                    f"The baseline and scenario together use {len(symbols)} tickers; "
+                    f"the limit is {MAX_HOLDINGS}.",
                 )
             ]
         )
-    as_of = _resolve_as_of(provider, as_of)
-    symbols = baseline.symbols
+    base_by_sym = dict(zip(baseline.symbols, baseline.weights))
+    base_w = np.array([base_by_sym.get(s, 0.0) for s in symbols])
     batch, window = load_window(provider, symbols, as_of)
 
     S = annualize_covariance(sample_covariance(window.returns))
-    base_risk = portfolio_risk_from_returns(np.array(baseline.weights), window.returns)
+    base_risk = portfolio_risk_from_returns(base_w, window.returns)
 
     warnings: list[str] = []
     single = len(symbols) == 1
@@ -348,13 +352,14 @@ def analyze(
         "warnings": warnings,
     }
     # Forward forecast: the same EWMA estimate on the same window for every portfolio.
-    base_fc = forecast_volatility_from_returns(np.array(baseline.weights), window.returns)
-    _add_forecast(result["baseline"], base_fc, _forecast_scope_notes(symbols, baseline.weights))
+    base_fc = forecast_volatility_from_returns(base_w, window.returns)
+    _add_forecast(result["baseline"], base_fc, _forecast_scope_notes(symbols, base_w))
 
     if scenario is not None:
-        # Same symbol order, same covariance estimates, same window as baseline.
+        # Same universe, covariance estimate and window as the baseline. A baseline
+        # ticker missing from the scenario counts as 0%.
         by_sym = dict(zip(scenario.symbols, scenario.weights))
-        w_s = np.array([by_sym[s] for s in symbols])
+        w_s = np.array([by_sym.get(s, 0.0) for s in symbols])
         scen_risk = portfolio_risk_from_returns(w_s, window.returns)
         block = _portfolio_block(symbols, scen_risk)
         block["volatility_change"] = scen_risk.volatility - base_risk.volatility
@@ -372,6 +377,7 @@ def analyze(
                 "annualized_volatility": scen_fc.annualized_volatility - base_fc.annualized_volatility,
             }
         )
+        block["added_symbols"] = added
         result["scenario"] = block
 
     return result

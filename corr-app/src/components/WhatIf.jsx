@@ -1,4 +1,6 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
+import { lookupSymbol } from '../api.js';
+import { MAX_HOLDINGS } from '../examples.js';
 import { formatPct, formatPp, normalizeWeights, parsePct, totalIsValid, totalPct } from '../weights.js';
 
 // A contribution change at least this large (0.25 pp of volatility) is
@@ -24,14 +26,23 @@ function ForecastCell({ value, format }) {
   );
 }
 
-// Weight-only comparison: same tickers, same covariance, same window. The
-// baseline is never modified; the scenario is a separate copy of the weights.
+const TICKER_PATTERN = /^[A-Z][A-Z0-9.-]{0,14}$/;
+const DISCLOSURE_THRESHOLD_PP = 0.005;
+
+// Scenario comparison: both columns come from one response, so they share one
+// covariance estimate and price window. Tickers added to the scenario join
+// that window. The main analysis is never modified; the scenario is a separate
+// copy of the weights.
 export default function WhatIf({
   baseline: shownBaseline,
   forecastModel,
-  symbols,
+  symbols: baseSymbols,
+  added = [],
+  source,
   weights,
   onChange,
+  onAdd,
+  onRemoveAdded,
   onReset,
   result,
   pending,
@@ -40,6 +51,10 @@ export default function WhatIf({
 }) {
   const [lastEdited, setLastEdited] = useState(null);
   const [target, setTarget] = useState('');
+  const [draft, setDraft] = useState('');
+  const [addStatus, setAddStatus] = useState(null); // {state: 'checking'|'error', message}
+  const addSeq = useRef(0);
+  const symbols = [...baseSymbols, ...added];
   const values = symbols.map((s) => parsePct(weights[s]));
   const valid = totalIsValid(values);
   const total = totalPct(values.map((v) => (Number.isFinite(v) ? v : 0)));
@@ -67,6 +82,21 @@ export default function WhatIf({
       ].filter(Boolean)
     : [];
   const scenScope = fc && show && fc.scen ? (scen.forecast_scope_notes ?? []) : [];
+  // Adding tickers moves both columns onto a joint window, which can change
+  // Current itself; say so rather than let two figures quietly differ.
+  let disclosure = null;
+  if (show && (scen.added_symbols?.length ?? 0) > 0) {
+    const d = result.data;
+    const jointVol = baseline.volatility;
+    const mainVol = shownBaseline.volatility;
+    const changed = Math.abs(jointVol - mainVol) * 100 > DISCLOSURE_THRESHOLD_PP;
+    disclosure =
+      `Both columns use the ${d.observations} trading days (${d.first_return_date} to ${d.last_return_date}) ` +
+      `on which all ${result.symbols.length} tickers have prices` +
+      (changed
+        ? `, so Current here is ${formatPct(jointVol, 2)}, not the ${formatPct(mainVol, 2)} shown above.`
+        : '. Current is unchanged.');
+  }
 
   // Default target for the remainder: the largest other holding.
   const others = symbols.filter((s) => s !== lastEdited);
@@ -78,6 +108,41 @@ export default function WhatIf({
   const remainder = 100 - total;
   const intoValue = into ? (parsePct(weights[into]) || 0) + remainder : NaN;
   const canPutRemainder = !hasBadValue && Boolean(into) && intoValue >= 0;
+
+  async function addTicker(e) {
+    e?.preventDefault();
+    const sym = draft.trim().toUpperCase();
+    const refuse = (message) => setAddStatus({ state: 'error', message });
+    if (!sym) return refuse('Enter a ticker to add.');
+    if (!TICKER_PATTERN.test(sym)) {
+      return refuse(`'${sym}' is not a valid ticker. Use a US ticker such as SPY or BRK-B.`);
+    }
+    if (symbols.includes(sym)) return refuse(`${sym} is already in the scenario.`);
+    if (symbols.length >= MAX_HOLDINGS) {
+      return refuse(`The scenario can have at most ${MAX_HOLDINGS} tickers in total.`);
+    }
+    const seq = ++addSeq.current;
+    setAddStatus({ state: 'checking' });
+    try {
+      const res = await lookupSymbol(sym, source);
+      if (addSeq.current !== seq) return;
+      if (!res.valid) {
+        const i = res.issues?.[0];
+        return refuse([i?.reason || `${sym} is not available.`, i?.remediation].filter(Boolean).join(' '));
+      }
+      onAdd(sym);
+      setDraft('');
+      setAddStatus(null);
+    } catch (err) {
+      if (addSeq.current !== seq) return;
+      refuse(err.message || `Could not check ${sym}.`);
+    }
+  }
+
+  function removeRow(sym) {
+    if (added.includes(sym)) onRemoveAdded(sym);
+    else edit(sym, '0');
+  }
 
   function edit(sym, value) {
     setLastEdited(sym);
@@ -97,14 +162,14 @@ export default function WhatIf({
   return (
     <section className="panel" aria-labelledby="whatif-h">
       <div className="panel-head">
-        <h2 id="whatif-h">What if I resize holdings?</h2>
+        <h2 id="whatif-h">What if I resize, add or remove holdings?</h2>
         <button type="button" className="link" onClick={onReset} disabled={disabled}>
           Reset to current weights
         </button>
       </div>
       <p className="hint">
-        Edit the scenario weights. Both portfolios use the same securities, price window and covariance estimates,
-        so the difference comes only from the weights. Set a weight to 0 to drop a holding from the scenario.
+        Edit the scenario weights, add a ticker you do not hold, or remove holdings. Both columns use the same
+        price window and covariance estimates, so the difference comes only from the weights and tickers.
       </p>
 
       <div className="compare" aria-live="polite">
@@ -141,8 +206,9 @@ export default function WhatIf({
           </tbody>
         </table>
         {pending && valid && <span className="hint">Updating…</span>}
-        {(unavailable.length > 0 || scenScope.length > 0) && (
+        {(unavailable.length > 0 || scenScope.length > 0 || disclosure) && (
           <div className="compare-notes">
+            {disclosure && <p className="hint">{disclosure}</p>}
             {unavailable.map((u) => (
               <p key={u} className="hint">
                 {u}
@@ -193,9 +259,20 @@ export default function WhatIf({
         </div>
       )}
       {error && (
-        <p className="banner error" role="alert">
-          {error}
-        </p>
+        <div className="banner error" role="alert">
+          <p>{error.message}</p>
+          {error.issues?.length > 0 && (
+            <ul>
+              {error.issues.map((i, k) => (
+                <li key={`${i.symbol}-${i.code}-${k}`}>
+                  {i.symbol ? `${i.symbol}: ` : ''}
+                  {i.reason}
+                  {i.remediation ? ` ${i.remediation}` : ''}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
       )}
 
       <div className="scroll-x">
@@ -218,18 +295,25 @@ export default function WhatIf({
               <th scope="col" className="num">
                 Change (pp)
               </th>
+              <th scope="col">
+                <span className="sr-only">Remove</span>
+              </th>
             </tr>
           </thead>
           <tbody>
             {symbols.map((s, i) => {
-              const b = base[s];
+              const isAdded = added.includes(s);
+              const b = isAdded ? undefined : base[s];
               const c = scenBy[s];
               const change = show ? scen.risk_contribution_change[s] : null;
               const changed = change !== null && Math.abs(change) >= CHANGE_HIGHLIGHT;
               return (
                 <tr key={s} className={changed ? 'changed' : ''}>
-                  <th scope="row">{s}</th>
-                  <td className="num">{formatPct(b.weight, 2)}</td>
+                  <th scope="row">
+                    {s}
+                    {isAdded && <span className="lookup muted"> added</span>}
+                  </th>
+                  <td className="num">{b ? formatPct(b.weight, 2) : '–'}</td>
                   <td className="num">
                     <input
                       className="num"
@@ -244,13 +328,25 @@ export default function WhatIf({
                     ) : null}
                   </td>
                   <td className="num">
-                    {formatPct(b.risk_contribution_fraction)} → {c && show ? formatPct(c.risk_contribution_fraction) : '–'}
+                    {b ? formatPct(b.risk_contribution_fraction) : '–'} →{' '}
+                    {c && show ? formatPct(c.risk_contribution_fraction) : '–'}
                   </td>
                   <td className="num">
-                    {formatPp(b.risk_contribution, 2, false)} →{' '}
+                    {b ? formatPp(b.risk_contribution, 2, false) : '–'} →{' '}
                     {c && show ? formatPp(c.risk_contribution, 2, false) : '–'}
                   </td>
                   <td className="num">{show ? formatPp(change) : '–'}</td>
+                  <td>
+                    <button
+                      type="button"
+                      className="icon"
+                      aria-label={`Remove ${s} from the scenario`}
+                      disabled={disabled}
+                      onClick={() => removeRow(s)}
+                    >
+                      ×
+                    </button>
+                  </td>
                 </tr>
               );
             })}
@@ -265,10 +361,32 @@ export default function WhatIf({
                 {formatPp(baseline.volatility, 2, false)} → {show ? formatPp(scen.volatility, 2, false) : '–'}
               </td>
               <td className="num">{show ? formatPp(delta) : '–'}</td>
+              <td />
             </tr>
           </tfoot>
         </table>
       </div>
+      <form className="whatif-add" onSubmit={addTicker}>
+        <input
+          aria-label="Ticker to add to the scenario"
+          value={draft}
+          placeholder="e.g. TLT"
+          maxLength={20}
+          spellCheck={false}
+          autoCapitalize="characters"
+          disabled={disabled}
+          onChange={(e) => setDraft(e.target.value)}
+        />
+        <button type="submit" disabled={disabled || addStatus?.state === 'checking'}>
+          Add a ticker
+        </button>
+        {addStatus?.state === 'checking' && <span className="lookup muted">Checking…</span>}
+        {addStatus?.state === 'error' && (
+          <span className="lookup bad" role="status">
+            ⚠ {addStatus.message}
+          </span>
+        )}
+      </form>
       <p className="hint">
         Bold rows changed their contribution by at least 0.25 pp. Contributions use the historical estimate. Lower
         volatility, historical or forecast, does not mean lower losses, and a holding that offsets risk here may not

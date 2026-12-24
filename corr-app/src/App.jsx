@@ -38,6 +38,10 @@ function toErrorState(e, symbolsInPortfolio) {
 
 export const SCENARIO_DEBOUNCE_MS = 250;
 
+function scenarioError(e) {
+  return { message: e?.message || String(e), issues: e instanceof ApiError ? e.issues : [] };
+}
+
 // Identity of the estimate behind a response: same symbols, same window and
 // the same covariance matrix (exact values) mean the same snapshot.
 export function snapshotOf(res) {
@@ -67,6 +71,7 @@ export default function App() {
   const [revised, setRevised] = useState(false);
   const [selected, setSelected] = useState(null);
   const [scenWeights, setScenWeights] = useState({});
+  const [addedTickers, setAddedTickers] = useState([]); // scenario-only tickers, in the order added
   const [scen, setScen] = useState({ key: null, result: null, error: null });
   const lookupSeq = useRef({});
   const resultsRef = useRef(null);
@@ -109,6 +114,7 @@ export default function App() {
       setRevised(false);
       setSelected(null);
       setScenWeights(Object.fromEntries(rowsToRun.map((r) => [norm(r.ticker), String(r.weight).trim()])));
+      setAddedTickers([]);
       setScen({ key: null, result: null, error: null });
       setScrollToResults(true);
     } catch (e) {
@@ -122,11 +128,11 @@ export default function App() {
   // Scenario: recompute on the server (same covariance) shortly after edits.
   const scenarioHoldings = useMemo(() => {
     if (!analysis) return null;
-    const syms = analysis.result.symbols;
+    const syms = [...analysis.result.symbols, ...addedTickers];
     const vals = syms.map((s) => parsePct(scenWeights[s]));
     if (!totalIsValid(vals)) return null;
     return syms.map((s, i) => ({ ticker: s, weight: toFraction(vals[i]) }));
-  }, [analysis, scenWeights]);
+  }, [analysis, scenWeights, addedTickers]);
   const scenKey = scenarioHoldings ? JSON.stringify(scenarioHoldings) : null;
 
   useEffect(() => {
@@ -146,15 +152,17 @@ export default function App() {
         // Baseline and scenario from one response always go on screen
         // together. If the covariance or window differs from the analysis
         // shown (the provider revised prices), replace the baseline too and
-        // say so, rather than mixing two estimates.
-        if (snapshotOf(res) !== snapshotOf(analysis.result)) {
+        // say so, rather than mixing two estimates. With tickers added the
+        // universe differs by design: the main analysis stays as it is and
+        // the what-if panel discloses the joint window.
+        if (!(res.scenario?.added_symbols?.length > 0) && snapshotOf(res) !== snapshotOf(analysis.result)) {
           setAnalysis((a) => ({ ...a, result: { ...res, scenario: null } }));
           setRevised(true);
         }
         setScen({ key: JSON.stringify(scenarioHoldings), result: res, error: null });
       } catch (e) {
         if (e.name === 'AbortError') return;
-        setScen({ key: JSON.stringify(scenarioHoldings), result: null, error: e.message });
+        setScen({ key: JSON.stringify(scenarioHoldings), result: null, error: scenarioError(e) });
       }
     }, SCENARIO_DEBOUNCE_MS);
     return () => {
@@ -351,14 +359,25 @@ export default function App() {
                 baseline={result.baseline}
                 forecastModel={result.forecast_model}
                 symbols={result.symbols}
+                added={addedTickers}
+                source={analysis.source}
                 weights={scenWeights}
                 onChange={setScenWeights}
+                onAdd={(sym) => {
+                  setAddedTickers((a) => (a.includes(sym) ? a : [...a, sym]));
+                  setScenWeights((w) => ({ ...w, [sym]: '0' }));
+                }}
+                onRemoveAdded={(sym) => {
+                  setAddedTickers((a) => a.filter((t) => t !== sym));
+                  setScenWeights((w) => Object.fromEntries(Object.entries(w).filter(([k]) => k !== sym)));
+                }}
                 disabled={stale}
-                onReset={() =>
+                onReset={() => {
+                  setAddedTickers([]);
                   setScenWeights(
                     Object.fromEntries(result.baseline.holdings.map((h) => [h.ticker, String(+(h.weight * 100).toFixed(6))])),
-                  )
-                }
+                  );
+                }}
                 result={scenarioResult}
                 pending={scenarioPending}
                 error={scen.key === scenKey ? scen.error : null}
