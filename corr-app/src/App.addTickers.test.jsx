@@ -105,6 +105,10 @@ async function addTicker(sym = GOLD) {
 const scenarioCalls = () => calls.filter((c) => c.body?.scenario);
 // Requests that include the added ticker (the debounced request after the analysis does not).
 const goldCalls = () => scenarioCalls().filter((c) => c.body.scenario.holdings.some((h) => h.ticker === GOLD));
+// A scenario mock that answers only requests that include the added ticker; the debounced
+// request right after the analysis (no GOLD) gets the plain scenario response.
+const hasGold = (body) => body.scenario.holdings.some((h) => h.ticker === GOLD);
+const forAdded = (reply) => (body) => (hasGold(body) ? reply() : jsonResponse(200, fixtures.scenario));
 const lookupCalls = () => calls.filter((c) => c.url.startsWith('/api/securities/lookup'));
 const T = { timeout: 3000 };
 
@@ -223,7 +227,7 @@ describe('disclosure and estimate mixing with added tickers', () => {
 
   it('states the facts when the window and the figures differ', async () => {
     const shifted = withAdded({ volShift: 0.02, fcShift: 0.01 });
-    scenarioReply = () => jsonResponse(200, shifted);
+    scenarioReply = forAdded(() => jsonResponse(200, shifted));
     await analyze();
     await addTicker();
     const n = await note();
@@ -240,7 +244,7 @@ describe('disclosure and estimate mixing with added tickers', () => {
   });
 
   it('says Current matches when the window, historical and forecast all match', async () => {
-    scenarioReply = () => jsonResponse(200, withAdded({ sameWindow: true }));
+    scenarioReply = forAdded(() => jsonResponse(200, withAdded({ sameWindow: true })));
     await analyze();
     await addTicker();
     const n = await note();
@@ -252,7 +256,7 @@ describe('disclosure and estimate mixing with added tickers', () => {
   it('says matches to the precision shown when only the window differs and the displayed figures are equal', async () => {
     const r = withAdded({ volShift: 1e-7 });
     expect(formatPct(r.baseline.volatility)).toBe(mainHist);
-    scenarioReply = () => jsonResponse(200, r);
+    scenarioReply = forAdded(() => jsonResponse(200, r));
     await analyze();
     await addTicker();
     const n = await note();
@@ -262,7 +266,7 @@ describe('disclosure and estimate mixing with added tickers', () => {
 
   it('does not say matches when only the forecast differs', async () => {
     const r = withAdded({ sameWindow: true, fcShift: 0.01 });
-    scenarioReply = () => jsonResponse(200, r);
+    scenarioReply = forAdded(() => jsonResponse(200, r));
     await analyze();
     await addTicker();
     const n = await note();
@@ -271,7 +275,7 @@ describe('disclosure and estimate mixing with added tickers', () => {
   });
 
   it('says not available for a missing forecast on the joint side', async () => {
-    scenarioReply = () => jsonResponse(200, withAdded({ sameWindow: true, noForecast: true }));
+    scenarioReply = forAdded(() => jsonResponse(200, withAdded({ sameWindow: true, noForecast: true })));
     await analyze();
     await addTicker();
     const n = await note();
@@ -284,7 +288,7 @@ describe('disclosure and estimate mixing with added tickers', () => {
     noFc.baseline.forecast_unavailable_reason = 'No forecast for these weights.';
     analyzeReply = () => jsonResponse(200, noFc);
     const r = withAdded({ sameWindow: true });
-    scenarioReply = () => jsonResponse(200, r);
+    scenarioReply = forAdded(() => jsonResponse(200, r));
     await analyze();
     await addTicker();
     const n = await note();
@@ -292,7 +296,7 @@ describe('disclosure and estimate mixing with added tickers', () => {
   });
 
   it('shows Current as pending, not the main figure, until a response with the added ticker exists', async () => {
-    scenarioReply = () => new Promise(() => {}); // never answers
+    scenarioReply = forAdded(() => new Promise(() => {})); // never answers
     await analyze();
     await addTicker();
     await screen.findByLabelText(`Scenario weight for ${GOLD} (%)`);
@@ -308,14 +312,14 @@ describe('disclosure and estimate mixing with added tickers', () => {
     screen.getByRole('heading', { name: /What if/ }).closest('section').querySelector('.compare-table tbody tr td');
 
   it('shows a dash, not an ellipsis, beside the error when the first request for an added ticker failed', async () => {
-    scenarioReply = () =>
+    scenarioReply = forAdded(() =>
       jsonResponse(422, {
         error: {
           code: 'data_unavailable',
           message: 'Price data for some holdings cannot support this analysis.',
           issues: [{ symbol: GOLD, code: 'scenario_coverage', reason: `Adding ${GOLD} leaves 236 of 252.`, remediation: 'Remove it.' }],
         },
-      });
+      }));
     await analyze();
     await addTicker();
     await screen.findByRole('alert', {}, T);
@@ -367,12 +371,13 @@ describe('disclosure and estimate mixing with added tickers', () => {
     const other = withAdded();
     const S = other.covariance_annualized;
     [S[0][0], S[1][1]] = [S[1][1], S[0][0]]; // a different joint estimate; the baseline's own digest is the same
-    scenarioReply = () => jsonResponse(200, other);
+    scenarioReply = forAdded(() => jsonResponse(200, other));
     await analyze();
     const hero = () => document.querySelector('.hero-value').closest('section').textContent;
     const heroBefore = hero();
     await addTicker();
     await note();
+    expect(goldCalls().length).toBeGreaterThan(0);
     expect(screen.queryByText(/Prices were revised by the data provider/)).not.toBeInTheDocument();
     const table = screen.getByRole('heading', { name: 'Where the risk comes from' }).closest('section');
     expect(within(table).queryByText(GOLD)).not.toBeInTheDocument();
@@ -380,10 +385,18 @@ describe('disclosure and estimate mixing with added tickers', () => {
   });
 
   it('announces a revision when the baseline snapshot differs, without replacing the main analysis', async () => {
-    scenarioReply = () => jsonResponse(200, withAdded({ snapshot: 'f'.repeat(64) }));
+    scenarioReply = forAdded(() => jsonResponse(200, withAdded({ snapshot: 'f'.repeat(64) })));
     await analyze();
     const heroBefore = document.querySelector('.hero-value').closest('section').textContent;
+    // The post-analysis request (no added ticker) is answered first and raises no banner.
+    await waitFor(() => expect(scenarioCalls().length).toBeGreaterThan(0), T);
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 50));
+    });
+    expect(goldCalls()).toHaveLength(0);
+    expect(screen.queryByText(/Prices were revised by the data provider/)).not.toBeInTheDocument();
     await addTicker();
+    await waitFor(() => expect(goldCalls().length).toBeGreaterThan(0), T);
     const banner = await screen.findByText(/Prices were revised by the data provider since your analysis\./, {}, T);
     expect(banner).toHaveTextContent(
       'The what-if below uses the revised prices; run the analysis again to update the summary, table and heatmap.',
@@ -395,7 +408,7 @@ describe('disclosure and estimate mixing with added tickers', () => {
   });
 
   it('lists each failing symbol, reason and remediation when the scenario fails', async () => {
-    scenarioReply = () =>
+    scenarioReply = forAdded(() =>
       jsonResponse(422, {
         error: {
           code: 'data_unavailable',
@@ -409,7 +422,7 @@ describe('disclosure and estimate mixing with added tickers', () => {
             },
           ],
         },
-      });
+      }));
     await analyze();
     await addTicker();
     const alert = await screen.findByRole('alert', {}, T);
@@ -488,7 +501,7 @@ describe('a lookup that completes while the panel is disabled', () => {
 
 describe('scenario coverage error', () => {
   it('lists the added ticker with its reason and remediation', async () => {
-    scenarioReply = () =>
+    scenarioReply = forAdded(() =>
       jsonResponse(422, {
         error: {
           code: 'data_unavailable',
@@ -502,7 +515,7 @@ describe('scenario coverage error', () => {
             },
           ],
         },
-      });
+      }));
     await analyze();
     await addTicker();
     const alert = await screen.findByRole('alert', {}, T);
