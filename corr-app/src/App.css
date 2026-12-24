@@ -111,6 +111,10 @@ h3 {
   padding: 14px 16px;
 }
 
+.panel.summary {
+  scroll-margin-top: 16px; /* the gap between panels: the card's top border stays visible after focus */
+}
+
 .panel-head {
   display: flex;
   justify-content: space-between;

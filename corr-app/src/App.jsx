@@ -86,7 +86,8 @@ export default function App() {
     if (!scrollToResults || !resultsRef.current) return;
     setScrollToResults(false);
     if (window.matchMedia?.('(max-width: 900px)').matches) {
-      resultsRef.current.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+      // Scroll the whole summary card into view (not the heading inside it), keeping its top border visible.
+      (resultsRef.current.closest('section') ?? resultsRef.current).scrollIntoView?.({ behavior: 'smooth', block: 'start' });
       resultsRef.current.focus?.({ preventScroll: true });
     }
   }, [scrollToResults]);
