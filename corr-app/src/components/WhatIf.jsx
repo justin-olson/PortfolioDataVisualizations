@@ -173,7 +173,9 @@ export default function WhatIf({
   }
 
   function removeRow(sym) {
-    setAddStatus(null); // an earlier "added" or error message no longer applies
+    // An earlier "added" or error message no longer applies; a lookup still
+    // checking keeps its status (and the Add button stays disabled).
+    setAddStatus((st) => (st?.state === 'checking' ? st : null));
     if (added.includes(sym)) onRemoveAdded(sym);
     else edit(sym, '0');
   }
