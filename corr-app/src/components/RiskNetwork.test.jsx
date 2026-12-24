@@ -234,29 +234,53 @@ describe('RiskNetwork', () => {
     expect(m[2]).toBe(blocked === 1 ? 'has' : 'have');
   });
 
-  it('says how many group-level lines are not drawn when nothing is selected', () => {
-    motion(true);
+  // Pairs of holdings, side by side in a row of groups. `cross` gives the mean correlation between
+  // group i and group j (i < j); within a group the pair correlates 0.9. A line between groups that
+  // are not neighbours would run through the group between them.
+  function groupRow(nGroups, cross) {
+    const symbols = Array.from({ length: nGroups * 2 }, (_, i) => String.fromCharCode(65 + i));
+    const gi = (i) => Math.floor(i / 2);
+    const correlation = symbols.map((_, i) =>
+      symbols.map((__, j) => (i === j ? 1 : gi(i) === gi(j) ? 0.9 : (cross[`${Math.min(gi(i), gi(j))}-${Math.max(gi(i), gi(j))}`] ?? 0))),
+    );
+    return { symbols, correlation, block: { holdings: symbols.map((t) => h(t, 0.05, 1 / symbols.length, 1 / symbols.length)) }, onSelect: () => {} };
+  }
+
+  function renderWide(props) {
     const spy = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(1200);
     try {
-      // Two groups that correlate 0.4 across: one group-level line above the 0.30 slider.
-      const cross = {
-        ...twoGroups,
-        correlation: [
-          [1, 0.9, 0.4, 0.4],
-          [0.9, 1, 0.4, 0.4],
-          [0.4, 0.4, 1, 0.9],
-          [0.4, 0.4, 0.9, 1],
-        ],
-      };
-      const { container } = render(<RiskNetwork {...cross} selected={null} />);
-      const drawn = container.querySelectorAll('.links .link-line:not(.hot)').length;
-      const status = container.querySelector('.net-status').textContent;
-      expect(status).toContain('Lines show the average correlation between groups.');
-      const hidden = /1 line is not drawn because the groups touch or another group is in the way\./.test(status);
-      expect(drawn + (hidden ? 1 : 0)).toBe(1);
+      return render(<RiskNetwork {...props} selected={null} />);
     } finally {
       spy.mockRestore();
     }
+  }
+
+  it('says one group-level line is not drawn when another group is in the way (singular)', () => {
+    motion(true);
+    // Three groups in a row; group 0 and group 2 correlate 0.45 (above the 0.30 slider), but group 1 sits between.
+    const { container } = renderWide(groupRow(3, { '0-2': 0.45 }));
+    expect(container.querySelectorAll('.links .link-line')).toHaveLength(0);
+    const status = container.querySelector('.net-status').textContent;
+    expect(status).toContain('Lines show the average correlation between groups. 1 line is not drawn because the groups touch or another group is in the way. Select');
+    expect(status).not.toMatch(/lines are not drawn/);
+  });
+
+  it('counts several undrawn group-level lines in the plural', () => {
+    motion(true);
+    // Four groups in a row: 0-2, 0-3 and 1-3 each run through a group between them.
+    const { container } = renderWide(groupRow(4, { '0-2': 0.45, '0-3': 0.45, '1-3': 0.45 }));
+    expect(container.querySelectorAll('.links .link-line')).toHaveLength(0);
+    const status = container.querySelector('.net-status').textContent;
+    expect(status).toContain('3 lines are not drawn because the groups touch or another group is in the way.');
+    expect(status).not.toMatch(/\b1 line is not drawn/);
+  });
+
+  it('adds no group-line disclosure when every group-level line is drawn', () => {
+    motion(true);
+    // Neighbouring groups only: a clear gap between them, so the line is drawn.
+    const { container } = renderWide(groupRow(2, { '0-1': 0.45 }));
+    expect(container.querySelectorAll('.links .link-line')).toHaveLength(1);
+    expect(container.querySelector('.net-status').textContent).not.toMatch(/not drawn/);
   });
 
   it('draws selected-holding lines only under the same heading when the groups stack', () => {
