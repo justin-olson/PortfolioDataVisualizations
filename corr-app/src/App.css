@@ -846,8 +846,13 @@ thead th {
   transition: opacity 0.15s;
 }
 
+/* Out of date: dim the graphics and dash the borders, but keep text at full contrast (WCAG 1.4.3). */
 .results.is-stale > .panel:not(.summary) {
-  opacity: 0.55;
+  border-style: dashed;
+}
+
+.results.is-stale > .panel:not(.summary) :is(.bars, .network .mark, .network .group-ring, .network .link-line) {
+  opacity: 0.45;
 }
 
 .results-anchor {
