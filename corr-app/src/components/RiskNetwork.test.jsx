@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import RiskNetwork, { layout } from './RiskNetwork.jsx';
 import { buildRiskNetwork } from '../network.js';
 
@@ -445,6 +445,164 @@ describe('RiskNetwork', () => {
       const [x, y] = at(container, 'T07');
       expect(x).toBeCloseTo(plain.homeX, 3);
       expect(y).toBeCloseTo(plain.homeY, 3);
+    } finally {
+      rect.mockRestore();
+    }
+  });
+
+  // A group (A, B, E) plus two holdings that join nothing (C, D: "Not grouped").
+  const ungroupedProps = () => {
+    const symbols = ['A', 'B', 'C', 'D', 'E'];
+    const r = [
+      [1, 0.9, 0.05, 0.05, 0.9],
+      [0.9, 1, 0.05, 0.05, 0.9],
+      [0.05, 0.05, 1, 0.05, 0.05],
+      [0.05, 0.05, 0.05, 1, 0.05],
+      [0.9, 0.9, 0.05, 0.05, 1],
+    ];
+    const block = { holdings: symbols.map((t) => h(t, 0.05, 0.2)) };
+    return { symbols, correlation: r, block, onSelect: () => {} };
+  };
+
+  it('keeps a pin on a holding in the Not grouped cell through select and clear', () => {
+    motion(true);
+    const rect = stubRect();
+    try {
+      const props = ungroupedProps();
+      const { container, rerender } = render(<RiskNetwork {...props} selected={null} />);
+      const before = plainLayout(props).nodes.find((n) => n.id === 'C');
+      expect(before.cell).toBe('none');
+      const [fx, fy] = drag(container, 'C', 12, 7);
+      const u = (fx - before.bx0) / (before.bx1 - before.bx0);
+      const v = (fy - before.by0) / (before.by1 - before.by0);
+      rerender(<RiskNetwork {...props} selected="A" />);
+      const sel = plainLayout(props, focusFor(props, 'A')).nodes.find((n) => n.id === 'C');
+      let [x, y] = at(container, 'C');
+      expect(x).toBeCloseTo(sel.bx0 + u * (sel.bx1 - sel.bx0), 3);
+      expect(y).toBeCloseTo(sel.by0 + v * (sel.by1 - sel.by0), 3);
+      rerender(<RiskNetwork {...props} selected={null} />);
+      [x, y] = at(container, 'C');
+      expect(x).toBeCloseTo(before.bx0 + u * (before.bx1 - before.bx0), 3);
+      expect(y).toBeCloseTo(before.by0 + v * (before.by1 - before.by0), 3);
+    } finally {
+      rect.mockRestore();
+    }
+  });
+
+  it('restores the same relative spot after a width change (stacked, wide, stacked)', async () => {
+    motion(true);
+    const rect = stubRect();
+    let notify = null;
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        constructor(cb) {
+          notify = cb;
+        }
+        observe() {}
+        disconnect() {}
+      },
+    );
+    let w = 0;
+    const spy = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(() => w);
+    try {
+      const props = dragProps();
+      const { container } = render(<RiskNetwork {...props} selected={null} />);
+      const net = buildRiskNetwork({ symbols: props.symbols, correlation: props.correlation, block: props.block });
+      const nodeAt = (width) => layout(net, width, null).nodes.find((n) => n.id === 'T07');
+      const narrow = nodeAt(280);
+      const [fx, fy] = drag(container, 'T07', 14, 9);
+      const u = (fx - narrow.bx0) / (narrow.bx1 - narrow.bx0);
+      const v = (fy - narrow.by0) / (narrow.by1 - narrow.by0);
+      const expectSpot = async (width) => {
+        const n = nodeAt(width);
+        await waitFor(() => {
+          const [x, y] = at(container, 'T07');
+          expect(x).toBeCloseTo(n.bx0 + u * (n.bx1 - n.bx0), 3);
+          expect(y).toBeCloseTo(n.by0 + v * (n.by1 - n.by0), 3);
+        });
+      };
+      w = 1200;
+      act(() => notify());
+      expect(nodeAt(1200).bx0).not.toBeCloseTo(narrow.bx0, 1);
+      await expectSpot(1200);
+      w = 0;
+      act(() => notify());
+      await expectSpot(280);
+    } finally {
+      spy.mockRestore();
+      rect.mockRestore();
+    }
+  });
+
+  it('pointercancel mid-drag ends the drag and keeps the last pin', async () => {
+    motion(true);
+    const rect = stubRect();
+    try {
+      const onSelect = vi.fn();
+      const props = { ...dragProps(), onSelect };
+      const { container, rerender } = render(<RiskNetwork {...props} selected={null} />);
+      const [x, y] = at(container, 'T07');
+      const svg = container.querySelector('svg.network[role="group"]');
+      fireEvent.pointerDown(nodeIn(container)('T07'), { button: 0, clientX: x, clientY: y });
+      fireEvent.pointerMove(svg, { clientX: x + 14, clientY: y + 9 });
+      fireEvent.pointerCancel(nodeIn(container)('T07'));
+      await pinnedNow();
+      // The drag is over: further moves do nothing, and nothing was selected.
+      fireEvent.pointerMove(svg, { clientX: x + 60, clientY: y + 40 });
+      expect(onSelect).not.toHaveBeenCalled();
+      const [cx, cy] = at(container, 'T07');
+      expect(cx).toBeCloseTo(x + 14, 3);
+      expect(cy).toBeCloseTo(y + 9, 3);
+      rerender(<RiskNetwork {...props} selected="T01" />);
+      expect(resetBtn()).toBeEnabled();
+    } finally {
+      rect.mockRestore();
+    }
+  });
+
+  it('moves a holding dropped onto another pinned one clear of it; the other stays', async () => {
+    motion(true);
+    const rect = stubRect();
+    try {
+      const props = dragProps();
+      const { container } = render(<RiskNetwork {...props} selected={null} />);
+      drag(container, 'T07', 14, 9);
+      await pinnedNow();
+      const [tx, ty] = at(container, 'T07');
+      const [bx, by] = at(container, 'T08');
+      drag(container, 'T08', tx - bx + 2, ty - by); // dropped right on top of T07
+      // The drop is drawn on the next tick; then they are apart, T07 unmoved.
+      await waitFor(() => expect(at(container, 'T08')).not.toEqual([bx, by]));
+      expectNoOverlap(container, ['T07', 'T08']);
+      const [tx2, ty2] = at(container, 'T07');
+      expect(tx2).toBeCloseTo(tx, 3);
+      expect(ty2).toBeCloseTo(ty, 3);
+    } finally {
+      rect.mockRestore();
+    }
+  });
+
+  it('keeps pins across a re-render with the same analysis but clears them for a new one', async () => {
+    motion(true);
+    const rect = stubRect();
+    try {
+      const props = dragProps();
+      const { container, rerender } = render(<RiskNetwork {...props} selected={null} />);
+      drag(container, 'T07', 14, 9);
+      await pinnedNow();
+      const [x, y] = at(container, 'T07');
+      // Same symbols/correlation identities (a new block object and a new
+      // onSelect, as a parent re-render would give): the pin stays.
+      rerender(<RiskNetwork {...props} block={{ ...props.block }} onSelect={() => {}} selected="T01" />);
+      rerender(<RiskNetwork {...props} selected={null} />);
+      expect(resetBtn()).toBeEnabled();
+      const [x2, y2] = at(container, 'T07');
+      expect(x2).toBeCloseTo(x, 3);
+      expect(y2).toBeCloseTo(y, 3);
+      // New symbols identity: a new analysis.
+      rerender(<RiskNetwork {...props} symbols={[...props.symbols]} selected={null} />);
+      expect(resetBtn()).toBeDisabled();
     } finally {
       rect.mockRestore();
     }
