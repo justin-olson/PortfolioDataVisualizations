@@ -52,7 +52,7 @@ export default function RiskTable({ block, selected, onSelect }) {
         </span>
       </div>
       <div className="scroll-x">
-      <table className="risk-table">
+      <table className="risk-table stack-table stack-risk">
         <thead>
           <tr>
             <th scope="col">Ticker</th>
@@ -85,13 +85,22 @@ export default function RiskTable({ block, selected, onSelect }) {
                   {h.ticker}
                 </button>
               </th>
-              <td className="num">{formatPct(h.weight, 2)}</td>
-              <td className="num">{formatPct(h.standalone_volatility)}</td>
-              <td className="num">{formatPp(h.risk_contribution)}</td>
-              <td className={`num ${h.risk_contribution_fraction < 0 ? 'neg-text' : ''}`}>
+              <td className="num c-weight" data-label="Weight">
+                {formatPct(h.weight, 2)}
+              </td>
+              <td className="num c-vol" data-label="Standalone volatility">
+                {formatPct(h.standalone_volatility)}
+              </td>
+              <td className="num c-contrib" data-label="Contribution to volatility (pp)">
+                {formatPp(h.risk_contribution)}
+              </td>
+              <td
+                className={`num c-share ${h.risk_contribution_fraction < 0 ? 'neg-text' : ''}`}
+                data-label="Share of risk"
+              >
                 {formatPct(h.risk_contribution_fraction)}
               </td>
-              <td className="bars-col">
+              <td className="bars-col c-bars">
                 <Bars weight={h.weight} share={h.risk_contribution_fraction} pos={pos} zero={zero} />
               </td>
             </tr>
@@ -100,11 +109,17 @@ export default function RiskTable({ block, selected, onSelect }) {
         <tfoot>
           <tr>
             <th scope="row">Total</th>
-            <td className="num">100%</td>
-            <td />
-            <td className="num">= {formatPct(block.volatility, 2)} volatility</td>
-            <td className="num">{block.contribution_fraction_unavailable_reason ? '–' : '100%'}</td>
-            <td />
+            <td className="num c-weight" data-label="Weight">
+              100%
+            </td>
+            <td className="c-vol" />
+            <td className="num c-contrib" data-label="Contribution to volatility (pp)">
+              = {formatPct(block.volatility, 2)} volatility
+            </td>
+            <td className="num c-share" data-label="Share of risk">
+              {block.contribution_fraction_unavailable_reason ? '–' : '100%'}
+            </td>
+            <td className="c-bars" />
           </tr>
         </tfoot>
       </table>

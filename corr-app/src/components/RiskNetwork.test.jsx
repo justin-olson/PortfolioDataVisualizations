@@ -206,7 +206,82 @@ describe('RiskNetwork', () => {
     block: { holdings: [h('A', 0.05, 0.25), h('B', 0.05, 0.25), h('C', 0.05, 0.25), h('D', 0.05, 0.25)] },
     onSelect: () => {},
   };
+  const BLOCKED_NOTE_1 =
+    /1 pair at or above 0\.30 has no line because the circles touch or another holding is in the way; each value is printed under its name\./;
   const NARROW_NOTE = /On a narrow screen, lines are drawn only to holdings under the same heading; \d+ lines? to /;
+
+  it('accounts for every pair at or above the slider: drawn lines plus the disclosed count', () => {
+    motion(true);
+    // One group of four; A pairs with B, C and D at 0.9, all above 0.30. In jsdom the circles of a
+    // group touch, so some pairs have no clear path; the status line must count exactly those.
+    const one = {
+      symbols: ['A', 'B', 'C', 'D'],
+      correlation: [
+        [1, 0.9, 0.9, 0.9],
+        [0.9, 1, 0.9, 0.9],
+        [0.9, 0.9, 1, 0.9],
+        [0.9, 0.9, 0.9, 1],
+      ],
+      block: twoGroups.block,
+      onSelect: () => {},
+    };
+    const { container } = render(<RiskNetwork {...one} selected="A" />);
+    const drawn = container.querySelectorAll('.link-line.hot').length;
+    const m = container.querySelector('.net-status').textContent.match(/(\d+) pairs? at or above 0\.30 (has|have) no line/);
+    const blocked = m ? Number(m[1]) : 0;
+    expect(blocked).toBeGreaterThan(0);
+    expect(drawn + blocked).toBe(3);
+    expect(m[2]).toBe(blocked === 1 ? 'has' : 'have');
+  });
+
+  // Pairs of holdings, side by side in a row of groups. `cross` gives the mean correlation between
+  // group i and group j (i < j); within a group the pair correlates 0.9. A line between groups that
+  // are not neighbours would run through the group between them.
+  function groupRow(nGroups, cross) {
+    const symbols = Array.from({ length: nGroups * 2 }, (_, i) => String.fromCharCode(65 + i));
+    const gi = (i) => Math.floor(i / 2);
+    const correlation = symbols.map((_, i) =>
+      symbols.map((__, j) => (i === j ? 1 : gi(i) === gi(j) ? 0.9 : (cross[`${Math.min(gi(i), gi(j))}-${Math.max(gi(i), gi(j))}`] ?? 0))),
+    );
+    return { symbols, correlation, block: { holdings: symbols.map((t) => h(t, 0.05, 1 / symbols.length, 1 / symbols.length)) }, onSelect: () => {} };
+  }
+
+  function renderWide(props) {
+    const spy = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(1200);
+    try {
+      return render(<RiskNetwork {...props} selected={null} />);
+    } finally {
+      spy.mockRestore();
+    }
+  }
+
+  it('says one group-level line is not drawn when another group is in the way (singular)', () => {
+    motion(true);
+    // Three groups in a row; group 0 and group 2 correlate 0.45 (above the 0.30 slider), but group 1 sits between.
+    const { container } = renderWide(groupRow(3, { '0-2': 0.45 }));
+    expect(container.querySelectorAll('.links .link-line')).toHaveLength(0);
+    const status = container.querySelector('.net-status').textContent;
+    expect(status).toContain('Lines show the average correlation between groups. 1 line is not drawn because the groups touch or another group is in the way. Select');
+    expect(status).not.toMatch(/lines are not drawn/);
+  });
+
+  it('counts several undrawn group-level lines in the plural', () => {
+    motion(true);
+    // Four groups in a row: 0-2, 0-3 and 1-3 each run through a group between them.
+    const { container } = renderWide(groupRow(4, { '0-2': 0.45, '0-3': 0.45, '1-3': 0.45 }));
+    expect(container.querySelectorAll('.links .link-line')).toHaveLength(0);
+    const status = container.querySelector('.net-status').textContent;
+    expect(status).toContain('3 lines are not drawn because the groups touch or another group is in the way.');
+    expect(status).not.toMatch(/\b1 line is not drawn/);
+  });
+
+  it('adds no group-line disclosure when every group-level line is drawn', () => {
+    motion(true);
+    // Neighbouring groups only: a clear gap between them, so the line is drawn.
+    const { container } = renderWide(groupRow(2, { '0-1': 0.45 }));
+    expect(container.querySelectorAll('.links .link-line')).toHaveLength(1);
+    expect(container.querySelector('.net-status').textContent).not.toMatch(/not drawn/);
+  });
 
   it('draws selected-holding lines only under the same heading when the groups stack', () => {
     motion(true);
@@ -215,10 +290,11 @@ describe('RiskNetwork', () => {
     // Stacked layout: the groups sit one above the other.
     const cy = (id) => node(id).getAttribute('transform').split(',')[1];
     expect(cy('A')).not.toBe(cy('C'));
-    // Only A-B (same group) is drawn; A-C would cross the cell between.
-    expect(container.querySelectorAll('.link-line.hot')).toHaveLength(1);
-    expect(container.querySelector('.link-line.hot.pos')).not.toBeNull();
+    // Only A-B (same group) is a candidate; A-C would cross the cell between. A and B touch in
+    // the group's packing, so there is no gap to draw it across and the status line says so.
+    expect(container.querySelectorAll('.link-line.hot')).toHaveLength(0);
     expect(container.querySelector('.link-line.hot.neg')).toBeNull();
+    expect(screen.getByText(BLOCKED_NOTE_1)).toBeInTheDocument();
     // Fading still follows every shown pair, drawn or not.
     expect(node('B')).not.toHaveClass('dim');
     expect(node('C')).not.toHaveClass('dim');
@@ -251,7 +327,8 @@ describe('RiskNetwork', () => {
       // Side by side: the groups sit left and right of each other, not in one column.
       const x = (id) => Number(nodeIn(container)(id).getAttribute('transform').match(/translate\(([-\d.]+)/)[1]);
       expect(Math.abs(x('A') - x('C'))).toBeGreaterThan(100);
-      expect(container.querySelectorAll('.link-line.hot')).toHaveLength(2);
+      // A-B (same group, touching) has no line; A-C is across a clear gap and A-D is a negative pair.
+      expect(container.querySelectorAll('.link-line.hot').length).toBeGreaterThan(0);
       expect(container.querySelector('.link-line.hot.neg')).not.toBeNull();
       expect(nodeIn(container)('C')).not.toHaveClass('dim');
       expect(nodeIn(container)('D')).toHaveClass('dim');

@@ -7,6 +7,15 @@ import { formatPct, formatPp, normalizeWeights, parsePct, totalIsValid, totalPct
 // highlighted as a changed contributor. Display only.
 const CHANGE_HIGHLIGHT = 0.0025;
 
+// The add form refused a ticker that was never added, so the backend's remediation
+// ("Remove or replace this holding and run the analysis again") does not apply:
+// say it was not added, why, and what to do about the ticker instead.
+export function addRefusalMessage(sym, issue) {
+  const reason = issue?.reason || `${sym} is not available.`;
+  const advice = issue?.code === 'unknown_symbol' ? 'Check the spelling or choose another ticker.' : 'Choose another ticker.';
+  return `${sym} was not added. ${reason} ${advice}`;
+}
+
 // Current has no response for the added tickers yet: placeholder is an ellipsis while a
 // request is on its way, an en dash when none is (invalid weights, or the request failed).
 const noBaseline = (placeholder) => ({ noBaseline: true, placeholder });
@@ -193,8 +202,7 @@ export default function WhatIf({
         return refuse(`${sym} was not added: the analysis above is out of date. Run the analysis again.`);
       }
       if (!res.valid) {
-        const i = res.issues?.[0];
-        return refuse([i?.reason || `${sym} is not available.`, i?.remediation].filter(Boolean).join(' '));
+        return refuse(addRefusalMessage(sym, res.issues?.[0]));
       }
       onAdd(sym);
       setDraft('');
@@ -363,7 +371,7 @@ export default function WhatIf({
       )}
 
       <div className="scroll-x">
-        <table className="risk-table">
+        <table className="risk-table stack-table stack-whatif">
           <thead>
             <tr>
               <th scope="col">Ticker</th>
@@ -401,8 +409,10 @@ export default function WhatIf({
                     {s}
                     {isAdded && <span className="lookup muted"> added</span>}
                   </th>
-                  <td className="num">{isAdded ? '–' : formatPct(weightOf[s], 2)}</td>
-                  <td className="num">
+                  <td className="num c-cur" data-label="Current weight">
+                    {isAdded ? '–' : formatPct(weightOf[s], 2)}
+                  </td>
+                  <td className="num c-scen" data-label="Scenario weight (%)">
                     <input
                       className="num"
                       aria-label={`Scenario weight for ${s} (%)`}
@@ -415,16 +425,18 @@ export default function WhatIf({
                       <span className="lookup bad">⚠ Enter a number of 0 or more</span>
                     ) : null}
                   </td>
-                  <td className="num">
+                  <td className="num c-share" data-label="Share of risk, current → scenario">
                     {bPending ? placeholder : b ? formatPct(b.risk_contribution_fraction) : '–'} →{' '}
                     {c && show ? formatPct(c.risk_contribution_fraction) : '–'}
                   </td>
-                  <td className="num">
+                  <td className="num c-contrib" data-label="Contribution (pp), current → scenario">
                     {bPending ? placeholder : b ? formatPp(b.risk_contribution, 2, false) : '–'} →{' '}
                     {c && show ? formatPp(c.risk_contribution, 2, false) : '–'}
                   </td>
-                  <td className="num">{show ? formatPp(change) : '–'}</td>
-                  <td>
+                  <td className="num c-change" data-label="Change (pp)">
+                    {show ? formatPp(change) : '–'}
+                  </td>
+                  <td className="c-remove">
                     <button
                       type="button"
                       className="icon"
@@ -446,14 +458,20 @@ export default function WhatIf({
           <tfoot>
             <tr>
               <th scope="row">Total</th>
-              <td className="num">100%</td>
-              <td className={`num total ${valid ? 'ok' : 'bad'}`}>{total.toFixed(2)}%</td>
-              <td />
-              <td className="num">
+              <td className="num c-cur" data-label="Current weight">
+                100%
+              </td>
+              <td className={`num total c-scen ${valid ? 'ok' : 'bad'}`} data-label="Scenario weight (%)">
+                {total.toFixed(2)}%
+              </td>
+              <td className="c-share" />
+              <td className="num c-contrib" data-label="Volatility (pp), current → scenario">
                 {baseline ? formatPp(baseline.volatility, 2, false) : placeholder} → {show ? formatPp(scen.volatility, 2, false) : '–'}
               </td>
-              <td className="num">{show ? formatPp(delta) : '–'}</td>
-              <td />
+              <td className="num c-change" data-label="Change (pp)">
+                {show ? formatPp(delta) : '–'}
+              </td>
+              <td className="c-remove" />
             </tr>
           </tfoot>
         </table>

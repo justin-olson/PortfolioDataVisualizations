@@ -202,6 +202,8 @@ def _forecast_scope_notes(symbols: list[str], weights) -> list[str]:
     securities = f"the benchmark's {len(BENCHMARK_SYMBOLS)} securities"
     if n == 1 and outside:
         notes.append(f"Its only {noun} is not among {securities}.")
+    elif outside and len(outside) == n:
+        notes.append(f"None of its {n} {noun} are among {securities}.")
     elif outside:
         verb = "is" if len(outside) == 1 else "are"
         notes.append(f"{len(outside)} of its {n} {noun} {verb} not among {securities}.")

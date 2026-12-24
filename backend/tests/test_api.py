@@ -386,7 +386,7 @@ def test_forecast_scope_notes_say_how_the_portfolio_differs_from_the_benchmark()
     assert "forecast_scope_notes" not in j  # per portfolio, since they depend on the weights
     assert j["baseline"]["forecast_scope_notes"] == [
         NOT_BENCHMARK,
-        "5 of its 5 holdings are not among the benchmark's 18 securities.",
+        "None of its 5 holdings are among the benchmark's 18 securities.",
     ]
     one = post({"holdings": [{"ticker": "DEMO-BROAD", "weight": 1.0}]}).json()["baseline"]
     assert one["forecast_scope_notes"] == [
@@ -435,6 +435,13 @@ def test_forecast_scope_notes_by_weights():
     ]
     assert _forecast_scope_notes(["SPY", "VTI", "AGG"], [0.5, 0.5, 0.0])[1] == (
         "1 of its 2 holdings above 0% is not among the benchmark's 18 securities."
+    )
+    # Every holding outside: not "2 of its 2 ... are not among".
+    assert _forecast_scope_notes(["VTI", "BND"], [0.5, 0.5])[1] == (
+        "None of its 2 holdings are among the benchmark's 18 securities."
+    )
+    assert _forecast_scope_notes(["VTI", "BND", "SPY"], [0.5, 0.5, 0.0])[1] == (
+        "None of its 2 holdings above 0% are among the benchmark's 18 securities."
     )
 
 

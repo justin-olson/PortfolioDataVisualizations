@@ -112,6 +112,31 @@ const forAdded = (reply) => (body) => (hasGold(body) ? reply() : jsonResponse(20
 const lookupCalls = () => calls.filter((c) => c.url.startsWith('/api/securities/lookup'));
 const T = { timeout: 3000 };
 
+describe('results and what-if table accessibility', () => {
+  it('moves focus to the summary heading (no extra heading) on a narrow screen after an analysis', async () => {
+    window.matchMedia = (q) => ({ matches: q.includes('max-width: 900px'), addEventListener() {}, removeEventListener() {} });
+    await analyze();
+    await waitFor(() => expect(document.activeElement?.id).toBe('summary-h'), T);
+    expect(document.activeElement.tagName).toBe('H2');
+    expect(screen.queryByRole('heading', { name: 'Analysis results' })).not.toBeInTheDocument();
+  });
+
+  it('labels every value cell of the what-if table for the stacked phone layout', async () => {
+    await analyze();
+    const input = screen.getByLabelText(`Scenario weight for ${fixtures.analyze.symbols[0]} (%)`);
+    const row = input.closest('tr');
+    const labels = [...row.querySelectorAll('td[data-label]')].map((td) => td.getAttribute('data-label'));
+    expect(labels).toEqual([
+      'Current weight',
+      'Scenario weight (%)',
+      'Share of risk, current → scenario',
+      'Contribution (pp), current → scenario',
+      'Change (pp)',
+    ]);
+    expect(row.querySelector('td.c-remove button')).not.toBeNull();
+  });
+});
+
 describe('adding and removing tickers in the what-if', () => {
   it('looks the ticker up, adds it at 0% and sends it in the scenario', async () => {
     await analyze();
@@ -141,8 +166,35 @@ describe('adding and removing tickers in the what-if', () => {
       });
     await analyze();
     await addTicker('nope');
-    expect(await screen.findByText(/NOPE was not found\. Check the spelling\./)).toBeInTheDocument();
+    expect(
+      await screen.findByText('NOPE was not added. NOPE was not found. Check the spelling or choose another ticker.', {
+        exact: false,
+      }),
+    ).toBeInTheDocument();
     expect(screen.queryByLabelText('Scenario weight for NOPE (%)')).not.toBeInTheDocument();
+  });
+
+  it('never tells the user to remove a holding or rerun the analysis when the add form refuses a ticker', async () => {
+    lookupReply = () =>
+      jsonResponse(200, {
+        valid: false,
+        issues: [
+          {
+            symbol: 'DEMO-EURO',
+            code: 'non_usd_currency',
+            reason: 'DEMO-EURO is priced in EUR; only USD instruments are supported.',
+            remediation: 'Remove or replace this holding and run the analysis again.',
+          },
+        ],
+      });
+    await analyze();
+    await addTicker('DEMO-EURO');
+    const status = await screen.findByText(/DEMO-EURO was not added\./);
+    expect(status.textContent).toBe(
+      '\u26a0 DEMO-EURO was not added. DEMO-EURO is priced in EUR; only USD instruments are supported. Choose another ticker.',
+    );
+    expect(status.textContent).not.toMatch(/remove or replace|run the analysis again/i);
+    expect(screen.queryByLabelText('Scenario weight for DEMO-EURO (%)')).not.toBeInTheDocument();
   });
 
   it('shows a lookup failure as a message', async () => {

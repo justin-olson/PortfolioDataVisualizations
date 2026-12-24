@@ -35,7 +35,7 @@ function Forecast({ model, block }) {
   );
 }
 
-export default function Summary({ result, stale }) {
+export default function Summary({ result, stale, headingRef }) {
   const { model, data, baseline, warnings } = result;
   const top = baseline.holdings.find((h) => h.ticker === baseline.largest_positive_contributor);
   return (
@@ -50,7 +50,7 @@ export default function Summary({ result, stale }) {
           The portfolio has changed since this analysis. Run it again to update these results.
         </p>
       )}
-      <h2 id="summary-h" className="sr-only">
+      <h2 id="summary-h" className="sr-only results-anchor" ref={headingRef} tabIndex={-1}>
         Portfolio summary
       </h2>
       <div className="hero">

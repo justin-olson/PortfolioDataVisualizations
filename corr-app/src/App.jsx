@@ -86,7 +86,8 @@ export default function App() {
     if (!scrollToResults || !resultsRef.current) return;
     setScrollToResults(false);
     if (window.matchMedia?.('(max-width: 900px)').matches) {
-      resultsRef.current.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+      // Scroll the whole summary card into view (not the heading inside it), keeping its top border visible.
+      (resultsRef.current.closest('section') ?? resultsRef.current).scrollIntoView?.({ behavior: 'smooth', block: 'start' });
       resultsRef.current.focus?.({ preventScroll: true });
     }
   }, [scrollToResults]);
@@ -346,8 +347,7 @@ export default function App() {
                     : 'Prices were revised by the data provider since your first analysis. The current figures use the updated data for both portfolios.'}
                 </p>
               )}
-              <div ref={resultsRef} tabIndex={-1} className="results-anchor" aria-label="Results" />
-              <Summary result={result} stale={stale} />
+              <Summary result={result} stale={stale} headingRef={resultsRef} />
               <RiskTable block={result.baseline} selected={selected} onSelect={setSelected} />
               <RiskNetwork
                 symbols={result.symbols}
