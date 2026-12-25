@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import RiskNetwork, { layout } from './RiskNetwork.jsx';
+import RiskNetwork, { layout, layoutAt } from './RiskNetwork.jsx';
 import { buildRiskNetwork } from '../network.js';
 import { enclosingCircles, nodeBoxes } from '../networkGeometry.js';
 
@@ -114,22 +114,52 @@ describe('risk network layout', () => {
     }
   });
 
-  // Every group ring, and so every circle, lies inside the chart even on a phone, with a selection.
-  it.each([280, 320, 360, 390])('fits every group ring inside the chart at width %i, with and without a selection', (width) => {
-    const net = synthetic();
-    for (const focus of [null, focusOn(net, 'T01', { T19: -0.6, T18: null })]) {
-      const { cells, nodes, scale } = layout(net, width, focus);
-      expect(scale).toBeLessThanOrEqual(1);
-      for (const c of cells.filter((k) => k.group)) expect(c.bodyH).toBeLessThanOrEqual(width - 2);
-      for (const d of nodes) {
-        expect(d.x - d.r).toBeGreaterThanOrEqual(-0.5);
-        expect(d.x + d.r).toBeLessThanOrEqual(width + 0.5);
-      }
-      // one common factor: area still follows the same quantity everywhere
-      const k = layout(net, width, focus);
-      const r1 = Object.fromEntries(k.nodes.map((d) => [d.id, d.r]));
-      expect(layout(net, width, focus).nodes.map((d) => d.r)).toEqual(Object.values(r1));
+  // Every group ring, and so every circle, lies inside the chart even on a phone. A big group of
+  // short names does not fit at the natural sizes; then every circle shrinks by one common factor.
+  function bigGroup(n, prefix) {
+    const symbols = Array.from({ length: n }, (_, i) => `${prefix}${i}`);
+    const correlation = symbols.map((_, i) => symbols.map((__, j) => (i === j ? 1 : 0.9)));
+    const holdings = symbols.map((t, i) => ({
+      ticker: t,
+      weight: 1 / n,
+      standalone_volatility: 0.2,
+      risk_contribution: 0.001 * (1 + (i % 4)),
+      risk_contribution_fraction: null,
+    }));
+    return buildRiskNetwork({ symbols, correlation, block: { holdings } });
+  }
+
+  it.each([
+    [20, 'H', 280],
+    [16, 'HOLD-', 320],
+    [16, 'HOLD-', 360],
+  ])('shrinks every circle by one common factor when a group of %i (%s) does not fit at width %i', (n, prefix, width) => {
+    const net = bigGroup(n, prefix);
+    const natural = layoutAt(net, width, null, 1);
+    // the ring does not fit at the natural sizes
+    expect(natural.cells.some((c) => c.group && c.bodyH > width - 2)).toBe(true);
+    const fitted = layout(net, width);
+    expect(fitted.scale).toBeLessThan(1);
+    // and fits after
+    for (const c of fitted.cells.filter((k) => k.group)) expect(c.bodyH).toBeLessThanOrEqual(width - 2);
+    for (const d of fitted.nodes) {
+      expect(d.x - d.r).toBeGreaterThanOrEqual(-0.5);
+      expect(d.x + d.r).toBeLessThanOrEqual(width + 0.5);
     }
+    // one factor for every circle (the 3 px floor aside): area keeps meaning the same thing
+    const nat = Object.fromEntries(natural.nodes.map((d) => [d.id, d.r]));
+    let compared = 0;
+    for (const d of fitted.nodes) {
+      if (nat[d.id] * fitted.scale <= 3.01) continue;
+      expect(d.r).toBeCloseTo(nat[d.id] * fitted.scale, 6);
+      compared += 1;
+    }
+    expect(compared).toBeGreaterThan(0);
+  });
+
+  it('keeps the natural sizes when everything fits', () => {
+    const net = synthetic();
+    expect(layout(net, 860).scale).toBe(1);
   });
 
   // A group's ring encloses its circles and the box of every label under them, with padding.
@@ -290,6 +320,59 @@ describe('RiskNetwork', () => {
     expect(blocked).toBeGreaterThan(0);
     expect(drawn + blocked).toBe(7);
     expect(m[2]).toBe(blocked === 1 ? 'has' : 'have');
+  });
+
+  // One group of eight where A pairs with the rest at 0.9 (and with C, E, G at -0.35 or 0.35): in
+  // jsdom some of A's lines are straight, some bend round a neighbour's label, and some have no clear path.
+  const eight = (neg) => {
+    const names = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'];
+    return {
+      symbols: names,
+      correlation: names.map((_, i) => names.map((__, j) => (i === j ? 1 : i === 0 || j === 0 ? ((i + j) % 2 === 0 ? neg : 0.9) : 0.9))),
+      block: { holdings: names.map((t) => h(t, 0.125, 0.125)) },
+      onSelect: () => {},
+    };
+  };
+
+  it('draws a bent line as a path that keeps the sign encoding, and counts it as drawn, not hidden', () => {
+    motion(true);
+    const { container } = render(<RiskNetwork {...eight(-0.35)} selected="A" />);
+    const paths = [...container.querySelectorAll('.links path.link-line')];
+    expect(paths.length).toBeGreaterThan(0);
+    for (const p of paths) {
+      expect(p.getAttribute('d')).toMatch(/^M[\d.,-]+ Q[\d.,-]+ [\d.,-]+$/);
+      expect(p.getAttribute('fill')).toBe('none');
+    }
+    // the dashed (negative) class and the solid (positive) class both land on bent lines
+    expect(paths.some((p) => p.classList.contains('neg'))).toBe(true);
+    expect(paths.some((p) => p.classList.contains('pos'))).toBe(true);
+    const straight = container.querySelectorAll('.links line.link-line').length;
+    const m = container.querySelector('.net-status').textContent.match(/(\d+) pairs? at or above 0\.30 (has|have) no line/);
+    const hidden = m ? Number(m[1]) : 0;
+    expect(hidden).toBeGreaterThan(0);
+    // every shown pair is drawn (straight or bent) or counted as hidden
+    expect(straight + paths.length + hidden).toBe(7);
+  });
+
+  it('draws no lines while the circles move, and the status text does not change; lines appear after', async () => {
+    motion(false);
+    const props = eight(0.35);
+    const { container, rerender } = render(<RiskNetwork {...props} selected={null} />);
+    rerender(<RiskNetwork {...props} selected="A" />);
+    const status = () => container.querySelector('.net-status').textContent;
+    const links = () => container.querySelectorAll('.links .link-line').length;
+    const first = status();
+    expect(first).toMatch(/pairs? at or above 0\.30 (has|have) no line/);
+    expect(links()).toBe(0);
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 200));
+    });
+    expect(links()).toBe(0);
+    expect(status()).toBe(first);
+    await waitFor(() => expect(links()).toBeGreaterThan(0), { timeout: 3000 });
+    expect(status()).toBe(first);
+    const m = status().match(/(\d+) pairs?/);
+    expect(links() + Number(m[1])).toBe(7);
   });
 
   // Pairs of holdings, side by side in a row of groups. `cross` gives the mean correlation between

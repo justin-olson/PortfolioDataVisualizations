@@ -93,7 +93,7 @@ export function layout(net, width, focus = null) {
   return result;
 }
 
-function layoutAt(net, width, focus, scale) {
+export function layoutAt(net, width, focus, scale) {
   const byId = Object.fromEntries(net.nodes.map((n) => [n.id, n]));
   const sum = (ids, f) => ids.reduce((a, id) => a + f(byId[id]), 0);
   const maxAbs = Math.max(...net.nodes.map((n) => Math.abs(n.contribution)), 1e-12);
@@ -333,14 +333,10 @@ function settle(nodes, pins) {
 const drawnR = (n) => n.rd ?? n.r;
 const drawnInside = (n) => n.insideD ?? n.inside;
 
-function enclosure(members, pos, focus) {
+// `view` maps a holding id to {x, y, r, inside} as drawn (or as it will be drawn once settled).
+function enclosure(members, view, focus) {
   // Tight ring around the circles and the boxes of any text drawn below them.
-  const c = packEnclose(
-    members.flatMap((m) => {
-      const p = pos[m];
-      return enclosingCircles({ id: m, x: p.x, y: p.y, r: drawnR(p), inside: drawnInside(p) }, focus);
-    }),
-  );
+  const c = packEnclose(members.flatMap((m) => enclosingCircles({ id: m, ...view[m] }, focus)));
   return { x: c.x, y: c.y, r: c.r + 3 };
 }
 
@@ -404,6 +400,9 @@ export default function RiskNetwork({ symbols, correlation, reason, block, selec
   const prevRef = useRef(null);
   const tweenRef = useRef(null);
   const [drawnHeight, setDrawnHeight] = useState(null);
+  // Lines fade in once the circles have arrived: a new key re-mounts the links group and replays it.
+  const [fadeKey, setFadeKey] = useState(0);
+  const routeRef = useRef(null);
   useLayoutEffect(() => {
     const prev = prevRef.current;
     if (prev && prev.nodes === nodes) {
@@ -464,6 +463,7 @@ export default function RiskNetwork({ symbols, correlation, reason, block, selec
       cancelAnimationFrame(raf);
       if (tweenRef.current === finish) tweenRef.current = null;
       apply(1);
+      setFadeKey((k) => k + 1);
     };
     const step = (now) => {
       if (t0 === null) t0 = now;
@@ -540,9 +540,15 @@ export default function RiskNetwork({ symbols, correlation, reason, block, selec
   // Dimming follows every shown line, drawn or not.
   const linked = new Set(selLinks.flatMap((l) => [l.source, l.target]));
 
-  const rings = net.groups.map((g) => ({ g, ...enclosure(g.members, pos, focus) }));
-  const ringOf = Object.fromEntries(rings.map((r) => [r.g.id, r]));
-  const unitCenter = (u) => (u.kind === 'group' ? ringOf[u.id] : pos[u.id]);
+  // While the circles move (the tween after a selection, a clear or a resize) no line is drawn, and
+  // the lines and the counts in the status line come from where the circles will settle, so the
+  // status text does not change under a screen reader mid-move. Dragging is not a tween: lines
+  // follow the dragged holding live.
+  const tweening = drawnHeight !== null;
+  const liveView = Object.fromEntries(
+    nodes.map((n) => [n.id, { x: n.x, y: n.y, r: drawnR(n), inside: drawnInside(n), cell: n.cell }]),
+  );
+  const rings = net.groups.map((g) => ({ g, ...enclosure(g.members, liveView, focus) }));
   // Summary lines need groups side by side; when the groups stack in one
   // column (narrow screens) they would only cross each other.
   const sideBySide = new Set(cells.map((c) => c.y0)).size < cells.length;
@@ -551,49 +557,67 @@ export default function RiskNetwork({ symbols, correlation, reason, block, selec
   const sameCellLinks = sideBySide ? selLinks : selLinks.filter((l) => pos[l.source].cell === pos[l.target].cell);
   const hiddenLines = selLinks.length - sameCellLinks.length;
   const unitLinks = showUnitLines ? net.unitLinks.filter((l) => l.shown) : [];
-  // A line runs from edge to edge of the two circles (a group's ring for a group-level line) and
-  // is drawn only when that path is clear of every other circle; the rest are counted and disclosed.
   const valueText = (id) => (sel && id !== sel && rTo[id] !== undefined ? fmtR(rTo[id]) : null);
   const riskText = (c) => `${c.share === null ? formatPp(c.contribution) : pct(c.share)}${(c.share ?? 0) < 0 ? ' (offsets)' : ''}`;
-  // Text and bars a line must not cross: every holding's name and value, every group heading.
-  const textBoxes = [
-    ...nodes.flatMap((n) => nodeBoxes({ id: n.id, x: n.x, y: n.y, r: drawnR(n), inside: drawnInside(n), value: valueText(n.id) })),
-    ...cells.map((c) => headBox(c, pct(c.weight), riskText(c))),
-  ];
   const lineWidth = (l) => 0.75 + 3 * Math.abs(l.r) ** 2;
-  const unitRadius = (u) => (u.kind === 'group' ? ringOf[u.id].r : drawnR(pos[u.id]));
-  const unitKey = (u) => `${u.kind}:${u.id}`;
-  const holdingObstacles = nodes.map((n) => ({ id: `holding:${n.id}`, x: n.x, y: n.y, r: drawnR(n) }));
-  const unitObstacles = [
-    ...rings.map((g) => ({ id: `group:${g.g.id}`, x: g.x, y: g.y, r: g.r })),
-    ...nodes.filter((n) => !groupOf[n.id]).map((n) => ({ id: `holding:${n.id}`, x: n.x, y: n.y, r: drawnR(n) })),
-  ];
-  const withSegment = (links, seg) => links.map((l) => ({ l, s: seg(l) }));
-  const bounds = { x1: width, y1: H };
-  const holdingSegs = withSegment(sameCellLinks, (l) =>
-    routeLine(pos[l.source], pos[l.target], drawnR(pos[l.source]), drawnR(pos[l.target]), {
-      circles: holdingObstacles,
-      ignore: [`holding:${l.source}`, `holding:${l.target}`],
-      boxes: textBoxes,
-      owners: [l.source, l.target],
-      bounds,
-      width: lineWidth(l),
-    }),
-  );
-  const unitSegs = withSegment(unitLinks, (l) =>
-    routeLine(unitCenter(l.source), unitCenter(l.target), unitRadius(l.source), unitRadius(l.target), {
-      circles: unitObstacles,
-      ignore: [unitKey(l.source), unitKey(l.target)],
-      boxes: textBoxes,
-      owners: [l.source, l.target].filter((u) => u.kind !== 'group').map((u) => u.id),
-      bounds,
-      width: lineWidth(l),
-    }),
-  );
-  const drawnHolding = holdingSegs.filter((x) => x.s);
-  const drawnUnits = unitSegs.filter((x) => x.s);
-  const blockedLines = holdingSegs.length - drawnHolding.length;
-  const blockedUnitLines = unitSegs.length - drawnUnits.length;
+  // A line runs from edge to edge of the two circles (a group's ring for a group-level line), bends
+  // round any label, heading or bar, and is drawn only when a path is clear of every other circle
+  // and all text; the rest are counted and disclosed.
+  const route = () => {
+    const view = tweening
+      ? Object.fromEntries(nodes.map((n) => [n.id, { x: n.homeX, y: n.homeY, r: n.r, inside: n.inside, cell: n.cell }]))
+      : liveView;
+    const rrings = tweening ? net.groups.map((g) => ({ g, ...enclosure(g.members, view, focus) })) : rings;
+    const ringOf = Object.fromEntries(rrings.map((r) => [r.g.id, r]));
+    const unitCenter = (u) => (u.kind === 'group' ? ringOf[u.id] : view[u.id]);
+    const unitRadius = (u) => (u.kind === 'group' ? ringOf[u.id].r : view[u.id].r);
+    const unitKey = (u) => `${u.kind}:${u.id}`;
+    // Text and bars a line must not cross: every holding's name and value, every group heading.
+    const textBoxes = [
+      ...nodes.flatMap((n) => nodeBoxes({ id: n.id, ...view[n.id], value: valueText(n.id) })),
+      ...cells.map((c) => headBox(tweening ? { ...c, ox: 0, oy: 0 } : c, pct(c.weight), riskText(c))),
+    ];
+    const holdingObstacles = nodes.map((n) => ({ id: `holding:${n.id}`, x: view[n.id].x, y: view[n.id].y, r: view[n.id].r }));
+    const unitObstacles = [
+      ...rrings.map((g) => ({ id: `group:${g.g.id}`, x: g.x, y: g.y, r: g.r })),
+      ...holdingObstacles.filter((o) => !groupOf[o.id.slice(8)]),
+    ];
+    const bounds = { x1: width, y1: tweening ? height : H };
+    const withSegment = (links, seg) => links.map((l) => ({ l, s: seg(l) }));
+    const holdingSegs = withSegment(sameCellLinks, (l) =>
+      routeLine(view[l.source], view[l.target], view[l.source].r, view[l.target].r, {
+        circles: holdingObstacles,
+        ignore: [`holding:${l.source}`, `holding:${l.target}`],
+        boxes: textBoxes,
+        owners: [l.source, l.target],
+        bounds,
+        width: lineWidth(l),
+      }),
+    );
+    const unitSegs = withSegment(unitLinks, (l) =>
+      routeLine(unitCenter(l.source), unitCenter(l.target), unitRadius(l.source), unitRadius(l.target), {
+        circles: unitObstacles,
+        ignore: [unitKey(l.source), unitKey(l.target)],
+        boxes: textBoxes,
+        owners: [l.source, l.target].filter((u) => u.kind !== 'group').map((u) => u.id),
+        bounds,
+        width: lineWidth(l),
+      }),
+    );
+    return { holdingSegs, unitSegs };
+  };
+  // During a tween the settled layout does not change, so its routing is computed once.
+  const routeKey = [nodes, cells, net, sel, width, height, focus];
+  let routed;
+  if (tweening && routeRef.current && routeRef.current.key.every((v, i) => v === routeKey[i])) routed = routeRef.current.routed;
+  else {
+    routed = route();
+    routeRef.current = tweening ? { key: routeKey, routed } : null;
+  }
+  const drawnHolding = routed.holdingSegs.filter((x) => x.s);
+  const drawnUnits = routed.unitSegs.filter((x) => x.s);
+  const blockedLines = routed.holdingSegs.length - drawnHolding.length;
+  const blockedUnitLines = routed.unitSegs.length - drawnUnits.length;
   const nodeView = (n) => {
     const inside = drawnInside(n);
     const r = drawnR(n);
@@ -895,8 +919,8 @@ export default function RiskNetwork({ symbols, correlation, reason, block, selec
               </g>
             );
           })}
-          <g className="links" aria-hidden="true">
-            {drawnUnits.map(({ l, s }) => (
+          <g className="links fade" key={fadeKey} aria-hidden="true">
+            {(tweening ? [] : drawnUnits).map(({ l, s }) => (
               <LinkShape
                 key={`${l.source.kind}:${l.source.id}|${l.target.kind}:${l.target.id}`}
                 className={`link-line ${l.r < 0 ? 'neg' : 'pos'}`}
@@ -904,7 +928,7 @@ export default function RiskNetwork({ symbols, correlation, reason, block, selec
                 strokeWidth={lineWidth(l)}
               />
             ))}
-            {drawnHolding.map(({ l, s }) => (
+            {(tweening ? [] : drawnHolding).map(({ l, s }) => (
               <LinkShape
                 key={`${l.source}|${l.target}`}
                 className={`link-line hot ${l.r < 0 ? 'neg' : 'pos'}`}

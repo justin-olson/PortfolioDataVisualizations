@@ -1239,3 +1239,23 @@ thead th {
   color: var(--text-secondary);
   margin-top: 6px;
 }
+
+/* Lines appear once the circles have arrived; with reduced motion the circles jump, so they just appear. */
+.network .links.fade {
+  animation: links-in 150ms ease-out;
+}
+
+@keyframes links-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .network .links.fade {
+    animation: none;
+  }
+}
