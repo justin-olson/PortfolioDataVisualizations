@@ -80,42 +80,50 @@ Environment variables: `BASE_URL` (default `http://127.0.0.1:4173`, where the pr
 downloaded), `AUDIT_OUT` (output directory). Use other ports if 8000 or 4173 are busy.
 
 What it does: widths 360, 768 and 1440 px, light and dark, portfolios of 1, 7 and 20 holdings
-(the 20 usable `DEMO-` symbols of the fixture) in the analyzed state; plus, at 360 px light and
+(the 20 usable `DEMO-` symbols of the fixture) in the analyzed state (18 snapshots); plus a holding
+selected in the network at 360 px light and 1440 px dark (7 and 20 holdings) and, because it is the
+most crowded width, at 768 px light with 20 holdings (5 snapshots); plus, at 360 px light and
 1440 px dark, the empty landing, loading (the request is held open), server unreachable, ticker
-errors, out of date, a holding selected in the network, what-if (add a ticker and move weight) and
-reload. Motion is reduced. A full run takes about 1.5 minutes; `-- --quick` runs 360 px light only
+errors, out of date, what-if (add a ticker and move weight) and reload (14 snapshots): 37 in all.
+Motion is reduced. A full run takes about 1.5 minutes; `-- --quick` runs 360 px light only
 (about 15 seconds).
 
 Failing checks (exit code 1): console or page errors, a document wider than the viewport or a
 visible element off-screen sideways, text less than 90% visible (clipped by an `overflow:hidden`
 ancestor or an SVG viewport; scrolling regions such as the heatmap are exempt) or overlapping, SVG
 text below 4.5:1 (3:1 for large text) against what is drawn behind it (axe skips SVG text),
-network circles overlapping each other, axe violations of impact serious or critical (wcag2a,
-wcag2aa, wcag21aa, wcag22aa), and "Share of risk" cells missing or not visible at 360 px. Each
-state the audit photographs (selected, out of date, loading, errors, what-if, reload) must really
-be reached, or the run fails. Console errors fail everywhere except the browser's own failure
+axe violations of impact serious or critical (wcag2a, wcag2aa, wcag21aa, wcag22aa), "Share of risk"
+cells missing or not visible at 360 px, and network legibility: a drawn link line (straight or
+bent, sampled along its length) crossing any text in the chart or a group heading's bars, the
+selected holding's focus ring touching another circle, a label reaching its group ring, a group ring
+or circle cut off by the edge of the chart, or two circles overlapping. Each state the audit photographs (selected, out of date, loading, errors,
+what-if, reload) must really be reached, or the run fails; a snapshot that should show link lines (wide with 7 or 20 holdings, or
+with a holding selected) and drew none also fails, so the network checks cannot pass without looking
+at a line; `summary.md` shows how many straight and bent lines were examined. That failure begins with the standard
+row it affects, for example "[4.1]", and the row shows it in `summary.md`. Text over a shape with
+no fill is checked against the shape's stroke colour. Console errors fail everywhere except the browser's own failure
 reports for `/api` requests in the server-unreachable state and HTTP 4xx reports for `/api` in the
 ticker-errors state; an application `console.error` still fails there.
 
 Report-only checks (never fail, shown as "report: not met" in `summary.md` when the standard is
 violated): text sizes (2.2), small tap targets and main actions under 44 px on phones (5.3),
-whether a reload keeps the portfolio (1.5), axe moderate and minor, and network legibility: link
-lines crossing text or group-heading bars, the selection halo touching another circle, labels wider
-than their circle reaching the group ring. The network layout itself is fixed in the next PR; the
-network legibility check becomes a failing check then. Text that is not rendered (closed
+whether a reload keeps the portfolio (1.5), axe moderate and minor. Text that is not rendered (closed
 `<details>`, visually hidden) is ignored; overlap needs most of the smaller text box covered, and
 rotated SVG labels are compared by their real tilted boxes. There is no allowlist; if one is ever
 added it is printed in `summary.md`.
 
 `-- --selftest` injects known defects (wide element, overlapping text, clipped text, nested clipped
-text, clipped SVG text, low-contrast SVG text, overlapping circles, an application console error in
-the server-unreachable state, an unnamed button) and exits 1 unless each is caught;
-`-- --inject=<name>` runs one of them as a normal run, which must exit 1.
+text, clipped SVG text, low-contrast SVG text, text over a stroke-only shape, overlapping circles, a
+link line through a heading's bars, a selection halo touching a circle, a label reaching its group
+ring, a group ring pushed past the chart edge, every link removed from a wide snapshot, a bent link
+whose curve (but not its straight chord) crosses a heading's bar, an application console error in the server-unreachable state, an unnamed button) and a step
+that cannot reach its state, and exits 1 unless each is caught; `-- --inject=<name>` runs one of
+them as a normal run, which must exit 1 (`wide`, `overlap`, `clipped`, `nestedclip`, `svgclip`,
+`lowcontrast`, `strokebackdrop`, `circles`, `linetext`, `halo`, `labelring`, `ringclip`, `nolines`, `linepath`, `consoleerror`,
+`noname`, `unreached`).
 
 Output goes to `corr-app/visual-audit-output/` (git-ignored): one PNG per snapshot,
 `report.json`, and `summary.md` keyed by standard number.
 
-Self-test: `npm run audit:visual -- --selftest` injects four known defects (a 500 px wide element,
-two overlapping texts, a clipped label, an unnamed button) and exits 0 only if the audit catches
-every one. `-- --inject=wide|overlap|clipped|noname` runs one of them through the normal checks
-and exits 1.
+Self-test: `npm run audit:visual -- --selftest` exits 0 only if the audit catches every injected
+defect listed above.

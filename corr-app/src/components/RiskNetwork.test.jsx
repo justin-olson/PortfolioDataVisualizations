@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import RiskNetwork, { layout } from './RiskNetwork.jsx';
+import RiskNetwork, { layout, layoutAt } from './RiskNetwork.jsx';
 import { buildRiskNetwork } from '../network.js';
+import { enclosingCircles, nodeBoxes } from '../networkGeometry.js';
 
 // 20 holdings in four blocks of five with within-block correlation 0.8 and
 // a few hedges, to check the layout is deterministic and does not overlap.
@@ -98,6 +99,96 @@ describe('risk network layout', () => {
     }
     // Groups and their order do not change with the sizing.
     expect(a.cells.map((c) => [c.id, c.members])).toEqual(layout(net, width).cells.map((c) => [c.id, c.members]));
+  });
+
+  // The selected holding's focus ring is drawn 4 px outside its circle: it must not touch another
+  // circle, and keeps a 2 px gap.
+  it.each([390, 860])('leaves room for the selected holding\'s focus ring at width %i', (width) => {
+    const net = synthetic();
+    const focus = focusOn(net, 'T01', { T19: -0.6, T18: null });
+    const { nodes } = layout(net, width, focus);
+    const sel = nodes.find((d) => d.id === 'T01');
+    for (const q of nodes) {
+      if (q === sel) continue;
+      expect(Math.hypot(sel.x - q.x, sel.y - q.y)).toBeGreaterThanOrEqual(sel.r + 4 + q.r + 2 - 0.01);
+    }
+  });
+
+  // Every group ring, and so every circle, lies inside the chart even on a phone. A big group of
+  // short names does not fit at the natural sizes; then every circle shrinks by one common factor.
+  function bigGroup(n, prefix) {
+    const symbols = Array.from({ length: n }, (_, i) => `${prefix}${i}`);
+    const correlation = symbols.map((_, i) => symbols.map((__, j) => (i === j ? 1 : 0.9)));
+    const holdings = symbols.map((t, i) => ({
+      ticker: t,
+      weight: 1 / n,
+      standalone_volatility: 0.2,
+      risk_contribution: 0.001 * (1 + (i % 4)),
+      risk_contribution_fraction: null,
+    }));
+    return buildRiskNetwork({ symbols, correlation, block: { holdings } });
+  }
+
+  it.each([
+    [20, 'H', 280],
+    [16, 'HOLD-', 320],
+    [16, 'HOLD-', 360],
+  ])('shrinks every circle by one common factor when a group of %i (%s) does not fit at width %i', (n, prefix, width) => {
+    const net = bigGroup(n, prefix);
+    const natural = layoutAt(net, width, null, 1);
+    // the ring does not fit at the natural sizes
+    expect(natural.cells.some((c) => c.group && c.bodyH > width - 2)).toBe(true);
+    const fitted = layout(net, width);
+    expect(fitted.scale).toBeLessThan(1);
+    // and fits after
+    for (const c of fitted.cells.filter((k) => k.group)) expect(c.bodyH).toBeLessThanOrEqual(width - 2);
+    for (const d of fitted.nodes) {
+      expect(d.x - d.r).toBeGreaterThanOrEqual(-0.5);
+      expect(d.x + d.r).toBeLessThanOrEqual(width + 0.5);
+    }
+    // one factor for every circle (the 3 px floor aside): area keeps meaning the same thing
+    const nat = Object.fromEntries(natural.nodes.map((d) => [d.id, d.r]));
+    let compared = 0;
+    for (const d of fitted.nodes) {
+      if (nat[d.id] * fitted.scale <= 3.01) continue;
+      expect(d.r).toBeCloseTo(nat[d.id] * fitted.scale, 6);
+      compared += 1;
+    }
+    expect(compared).toBeGreaterThan(0);
+  });
+
+  it('keeps the natural sizes when everything fits', () => {
+    const net = synthetic();
+    expect(layout(net, 860).scale).toBe(1);
+  });
+
+  // A group's ring encloses its circles and the box of every label under them, with padding.
+  it.each([
+    ['without a selection', 390, null],
+    ['without a selection', 860, null],
+    ['with a selection', 390, 'T01'],
+    ['with a selection', 860, 'T01'],
+  ])('encloses every label box inside its group ring, %s at width %i', (_, width, sel) => {
+    const net = synthetic();
+    const focus = sel ? focusOn(net, sel, { T19: -0.6, T18: null }) : null;
+    const { nodes, cells } = layout(net, width, focus);
+    let checked = 0;
+    for (const c of cells.filter((k) => k.group)) {
+      const R = c.bodyH / 2;
+      const [cx, cy] = [c.cx, c.bodyTop + R];
+      for (const d of nodes.filter((n) => n.cell === c.id)) {
+        for (const p of enclosingCircles(d, focus)) {
+          expect(Math.hypot(p.x - cx, p.y - cy) + p.r).toBeLessThanOrEqual(R + 0.01);
+          checked += 1;
+        }
+        for (const b of nodeBoxes({ ...d, value: focus && d.id !== focus.id ? '\u22120.00' : null })) {
+          for (const [x, y] of [[b.x0, b.y0], [b.x1, b.y0], [b.x0, b.y1], [b.x1, b.y1]]) {
+            expect(Math.hypot(x - cx, y - cy)).toBeLessThanOrEqual(R - 3);
+          }
+        }
+      }
+    }
+    expect(checked).toBeGreaterThan(0);
   });
 });
 
@@ -207,22 +298,19 @@ describe('RiskNetwork', () => {
     onSelect: () => {},
   };
   const BLOCKED_NOTE_1 =
-    /1 pair at or above 0\.30 has no line because the circles touch or another holding is in the way; each value is printed under its name\./;
+    /1 pair at or above 0\.30 has no line because the circles touch or another holding or a label is in the way; each value is printed under its name\./;
   const NARROW_NOTE = /On a narrow screen, lines are drawn only to holdings under the same heading; \d+ lines? to /;
 
   it('accounts for every pair at or above the slider: drawn lines plus the disclosed count', () => {
     motion(true);
-    // One group of four; A pairs with B, C and D at 0.9, all above 0.30. In jsdom the circles of a
-    // group touch, so some pairs have no clear path; the status line must count exactly those.
+    // One group of eight; A pairs with the other seven at 0.9, all above 0.30. Packed that tightly
+    // some pairs have no clear path (a circle or a label is in the way, and no bend clears it);
+    // the status line must count exactly those.
+    const names = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'];
     const one = {
-      symbols: ['A', 'B', 'C', 'D'],
-      correlation: [
-        [1, 0.9, 0.9, 0.9],
-        [0.9, 1, 0.9, 0.9],
-        [0.9, 0.9, 1, 0.9],
-        [0.9, 0.9, 0.9, 1],
-      ],
-      block: twoGroups.block,
+      symbols: names,
+      correlation: names.map((_, i) => names.map((__, j) => (i === j ? 1 : 0.9))),
+      block: { holdings: names.map((t) => h(t, 0.125, 0.125)) },
       onSelect: () => {},
     };
     const { container } = render(<RiskNetwork {...one} selected="A" />);
@@ -230,8 +318,61 @@ describe('RiskNetwork', () => {
     const m = container.querySelector('.net-status').textContent.match(/(\d+) pairs? at or above 0\.30 (has|have) no line/);
     const blocked = m ? Number(m[1]) : 0;
     expect(blocked).toBeGreaterThan(0);
-    expect(drawn + blocked).toBe(3);
+    expect(drawn + blocked).toBe(7);
     expect(m[2]).toBe(blocked === 1 ? 'has' : 'have');
+  });
+
+  // One group of eight where A pairs with the rest at 0.9 (and with C, E, G at -0.35 or 0.35): in
+  // jsdom some of A's lines are straight, some bend round a neighbour's label, and some have no clear path.
+  const eight = (neg) => {
+    const names = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'];
+    return {
+      symbols: names,
+      correlation: names.map((_, i) => names.map((__, j) => (i === j ? 1 : i === 0 || j === 0 ? ((i + j) % 2 === 0 ? neg : 0.9) : 0.9))),
+      block: { holdings: names.map((t) => h(t, 0.125, 0.125)) },
+      onSelect: () => {},
+    };
+  };
+
+  it('draws a bent line as a path that keeps the sign encoding, and counts it as drawn, not hidden', () => {
+    motion(true);
+    const { container } = render(<RiskNetwork {...eight(-0.35)} selected="A" />);
+    const paths = [...container.querySelectorAll('.links path.link-line')];
+    expect(paths.length).toBeGreaterThan(0);
+    for (const p of paths) {
+      expect(p.getAttribute('d')).toMatch(/^M[\d.,-]+ Q[\d.,-]+ [\d.,-]+$/);
+      expect(p.getAttribute('fill')).toBe('none');
+    }
+    // the dashed (negative) class and the solid (positive) class both land on bent lines
+    expect(paths.some((p) => p.classList.contains('neg'))).toBe(true);
+    expect(paths.some((p) => p.classList.contains('pos'))).toBe(true);
+    const straight = container.querySelectorAll('.links line.link-line').length;
+    const m = container.querySelector('.net-status').textContent.match(/(\d+) pairs? at or above 0\.30 (has|have) no line/);
+    const hidden = m ? Number(m[1]) : 0;
+    expect(hidden).toBeGreaterThan(0);
+    // every shown pair is drawn (straight or bent) or counted as hidden
+    expect(straight + paths.length + hidden).toBe(7);
+  });
+
+  it('draws no lines while the circles move, and the status text does not change; lines appear after', async () => {
+    motion(false);
+    const props = eight(0.35);
+    const { container, rerender } = render(<RiskNetwork {...props} selected={null} />);
+    rerender(<RiskNetwork {...props} selected="A" />);
+    const status = () => container.querySelector('.net-status').textContent;
+    const links = () => container.querySelectorAll('.links .link-line').length;
+    const first = status();
+    expect(first).toMatch(/pairs? at or above 0\.30 (has|have) no line/);
+    expect(links()).toBe(0);
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 200));
+    });
+    expect(links()).toBe(0);
+    expect(status()).toBe(first);
+    await waitFor(() => expect(links()).toBeGreaterThan(0), { timeout: 3000 });
+    expect(status()).toBe(first);
+    const m = status().match(/(\d+) pairs?/);
+    expect(links() + Number(m[1])).toBe(7);
   });
 
   // Pairs of holdings, side by side in a row of groups. `cross` gives the mean correlation between
@@ -261,7 +402,7 @@ describe('RiskNetwork', () => {
     const { container } = renderWide(groupRow(3, { '0-2': 0.45 }));
     expect(container.querySelectorAll('.links .link-line')).toHaveLength(0);
     const status = container.querySelector('.net-status').textContent;
-    expect(status).toContain('Lines show the average correlation between groups. 1 line is not drawn because the groups touch or another group is in the way. Select');
+    expect(status).toContain('Lines show the average correlation between groups. 1 line is not drawn because the groups touch or another group or a label is in the way. Select');
     expect(status).not.toMatch(/lines are not drawn/);
   });
 
@@ -271,7 +412,7 @@ describe('RiskNetwork', () => {
     const { container } = renderWide(groupRow(4, { '0-2': 0.45, '0-3': 0.45, '1-3': 0.45 }));
     expect(container.querySelectorAll('.links .link-line')).toHaveLength(0);
     const status = container.querySelector('.net-status').textContent;
-    expect(status).toContain('3 lines are not drawn because the groups touch or another group is in the way.');
+    expect(status).toContain('3 lines are not drawn because the groups touch or another group or a label is in the way.');
     expect(status).not.toMatch(/\b1 line is not drawn/);
   });
 
