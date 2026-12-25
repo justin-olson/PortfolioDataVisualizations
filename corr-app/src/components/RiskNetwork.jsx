@@ -1,7 +1,8 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { easeCubicInOut, forceCollide, forceSimulation, forceX, forceY, packEnclose } from 'd3';
-import { buildRiskNetwork, CUT_CORRELATION, CUT_DISTANCE, visibleSegment } from '../network.js';
+import { buildRiskNetwork, CUT_CORRELATION, CUT_DISTANCE } from '../network.js';
 import { formatPct, formatPp } from '../weights.js';
+import { enclosingCircles, headBox, nodeBoxes, routeLine, textWidth, TWO_LINE_R } from '../networkGeometry.js';
 
 // Risk-group map: the original D3 force network (drag to move a holding,
 // select one to re-size every circle to its correlation with it), now fed by
@@ -12,7 +13,8 @@ import { formatPct, formatPp } from '../weights.js';
 //   enclosure   = a group from average-linkage clustering on correlation
 //   bars        = the group's share of capital vs share of risk
 //   lines       = signed correlation at or above a display threshold, trimmed to the
-//                 circles' edges and drawn above them (labels stay on top)
+//                 circles' edges and drawn above them (labels stay on top); a line never
+//                 crosses a label, a group heading or a bar: it bends round them or is not drawn
 // Positions are arranged for readability only; distance is not a measure.
 
 const MIN_R = 3; // so a near-zero contributor stays visible and selectable
@@ -52,7 +54,6 @@ function useWidth() {
 // With a holding selected, every other holding shows its correlation value:
 // inside the circle under the name when the circle is large enough, else on
 // a line below the circle (under the name, if that is outside too).
-const TWO_LINE_R = 24;
 const showsValue = (id, focus) => Boolean(focus && id !== focus.id);
 // Height of text drawn under a circle of radius r, in px (0 = none).
 function textBelow(id, r, inside, focus) {
@@ -65,7 +66,7 @@ const HEAD_H = 48; // group name + capital/risk bars above each group
 const GAP = 22;
 const BAR_MAX = 90;
 const HEAD_MIN_W = BAR_MAX + 100;
-const labelWidth = (text, px = 6.6) => text.length * px;
+const HALO = 4; // the selected holding's focus ring sits this far outside its circle
 
 // Each group is laid out on its own with a short, deterministic force run;
 // holdings not in a group sit in spaced rows so they do not read as a
@@ -122,14 +123,17 @@ export function layout(net, width, focus = null) {
   const cells = raw.map((cell) => {
     const nodes = cell.members.map((id) => {
       const r = radius(id);
-      const inside = r >= 17 && labelWidth(id, 6.6) < r * 2 - 4;
+      const inside = r >= 17 && textWidth(id, 'value') < r * 2 - 4;
       // Text drawn under the circle: the name when it does not fit inside,
       // and, sized by correlation, the value too unless it fits inside.
       const below = textBelow(id, r, inside, focus);
-      const foot = below === 0 ? r + 2 : Math.max(r + below - 1, labelWidth(id, 6.2) / 2 + 3);
+      // The selected holding also keeps room for its focus ring (r + 4) and a gap, so the ring
+      // never touches a neighbour.
+      const halo = focus && id === focus.id ? r + 2 + HALO : 0;
+      const foot = Math.max(below === 0 ? r + 2 : Math.max(r + below - 1, textWidth(id, 'name') / 2 + 3), halo);
       return { id, r, inside, foot, below };
     });
-    const headW = Math.min(width, Math.max(labelWidth(cell.title, 7.2), HEAD_MIN_W));
+    const headW = Math.min(width, Math.max(textWidth(cell.title, 'head'), HEAD_MIN_W));
     let w;
     let h;
     if (cell.group) {
@@ -139,7 +143,8 @@ export function layout(net, width, focus = null) {
         .force('collide', forceCollide((d) => d.foot).strength(1).iterations(3))
         .stop();
       sim.tick(300);
-      const enc = packEnclose(nodes.map((d) => ({ x: d.x, y: d.y, r: d.foot })));
+      // The ring encloses each circle and the corners of its label boxes, with a little padding.
+      const enc = packEnclose(nodes.flatMap((d) => enclosingCircles(d, focus)));
       const R = enc.r + 6;
       for (const d of nodes) {
         d.dx = d.x - enc.x;
@@ -173,7 +178,7 @@ export function layout(net, width, focus = null) {
         p.d.dy = p.y + (p.d.below === 0 ? p.d.foot : p.d.r + 2);
       }
     }
-    return { ...cell, nodes, w, h: HEAD_H + h, bodyH: h };
+    return { ...cell, nodes, w, headW, h: HEAD_H + h, bodyH: h };
   });
 
   const rows = [];
@@ -314,21 +319,23 @@ const drawnR = (n) => n.rd ?? n.r;
 const drawnInside = (n) => n.insideD ?? n.inside;
 
 function enclosure(members, pos, focus) {
-  // Tight ring around the circles and any text drawn below them.
-  const circles = [];
-  for (const m of members) {
-    const p = pos[m];
-    const r = drawnR(p);
-    const inside = drawnInside(p);
-    circles.push({ x: p.x, y: p.y, r: r + 5 });
-    const below = textBelow(m, r, inside, focus);
-    if (below > 0) {
-      const w = Math.max(inside ? 0 : labelWidth(m, 6.2), showsValue(m, focus) ? 34 : 0);
-      circles.push({ x: p.x, y: p.y + r + below / 2, r: Math.max(w / 2 + 2, below > 16 ? below / 2 + 2 : 0) });
-    }
-  }
-  const c = packEnclose(circles);
+  // Tight ring around the circles and the boxes of any text drawn below them.
+  const c = packEnclose(
+    members.flatMap((m) => {
+      const p = pos[m];
+      return enclosingCircles({ id: m, x: p.x, y: p.y, r: drawnR(p), inside: drawnInside(p) }, focus);
+    }),
+  );
   return { x: c.x, y: c.y, r: c.r + 3 };
+}
+
+// A straight line, or a path when the line bends round a label.
+function LinkShape({ s, className, strokeWidth }) {
+  return s.curved ? (
+    <path className={className} d={s.d} fill="none" strokeWidth={strokeWidth} />
+  ) : (
+    <line className={className} x1={s.x1} y1={s.y1} x2={s.x2} y2={s.y2} strokeWidth={strokeWidth} />
+  );
 }
 
 export default function RiskNetwork({ symbols, correlation, reason, block, selected, onSelect }) {
@@ -531,6 +538,14 @@ export default function RiskNetwork({ symbols, correlation, reason, block, selec
   const unitLinks = showUnitLines ? net.unitLinks.filter((l) => l.shown) : [];
   // A line runs from edge to edge of the two circles (a group's ring for a group-level line) and
   // is drawn only when that path is clear of every other circle; the rest are counted and disclosed.
+  const valueText = (id) => (sel && id !== sel && rTo[id] !== undefined ? fmtR(rTo[id]) : null);
+  const riskText = (c) => `${c.share === null ? formatPp(c.contribution) : pct(c.share)}${(c.share ?? 0) < 0 ? ' (offsets)' : ''}`;
+  // Text and bars a line must not cross: every holding's name and value, every group heading.
+  const textBoxes = [
+    ...nodes.flatMap((n) => nodeBoxes({ id: n.id, x: n.x, y: n.y, r: drawnR(n), inside: drawnInside(n), value: valueText(n.id) })),
+    ...cells.map((c) => headBox(c, pct(c.weight), riskText(c))),
+  ];
+  const lineWidth = (l) => 0.75 + 3 * Math.abs(l.r) ** 2;
   const unitRadius = (u) => (u.kind === 'group' ? ringOf[u.id].r : drawnR(pos[u.id]));
   const unitKey = (u) => `${u.kind}:${u.id}`;
   const holdingObstacles = nodes.map((n) => ({ id: `holding:${n.id}`, x: n.x, y: n.y, r: drawnR(n) }));
@@ -539,17 +554,26 @@ export default function RiskNetwork({ symbols, correlation, reason, block, selec
     ...nodes.filter((n) => !groupOf[n.id]).map((n) => ({ id: `holding:${n.id}`, x: n.x, y: n.y, r: drawnR(n) })),
   ];
   const withSegment = (links, seg) => links.map((l) => ({ l, s: seg(l) }));
+  const bounds = { x1: width, y1: H };
   const holdingSegs = withSegment(sameCellLinks, (l) =>
-    visibleSegment(pos[l.source], pos[l.target], drawnR(pos[l.source]), drawnR(pos[l.target]), holdingObstacles, [
-      `holding:${l.source}`,
-      `holding:${l.target}`,
-    ]),
+    routeLine(pos[l.source], pos[l.target], drawnR(pos[l.source]), drawnR(pos[l.target]), {
+      circles: holdingObstacles,
+      ignore: [`holding:${l.source}`, `holding:${l.target}`],
+      boxes: textBoxes,
+      owners: [l.source, l.target],
+      bounds,
+      width: lineWidth(l),
+    }),
   );
   const unitSegs = withSegment(unitLinks, (l) =>
-    visibleSegment(unitCenter(l.source), unitCenter(l.target), unitRadius(l.source), unitRadius(l.target), unitObstacles, [
-      unitKey(l.source),
-      unitKey(l.target),
-    ]),
+    routeLine(unitCenter(l.source), unitCenter(l.target), unitRadius(l.source), unitRadius(l.target), {
+      circles: unitObstacles,
+      ignore: [unitKey(l.source), unitKey(l.target)],
+      boxes: textBoxes,
+      owners: [l.source, l.target].filter((u) => u.kind !== 'group').map((u) => u.id),
+      bounds,
+      width: lineWidth(l),
+    }),
   );
   const drawnHolding = holdingSegs.filter((x) => x.s);
   const drawnUnits = unitSegs.filter((x) => x.s);
@@ -781,7 +805,7 @@ export default function RiskNetwork({ symbols, correlation, reason, block, selec
               {blockedLines > 0
                 ? ` ${blockedLines} ${blockedLines === 1 ? 'pair' : 'pairs'} at or above ${threshold.toFixed(2)} ${
                     blockedLines === 1 ? 'has' : 'have'
-                  } no line because the circles touch or another holding is in the way; each value is printed under its name.`
+                  } no line because the circles touch or another holding or a label is in the way; each value is printed under its name.`
                 : ''}
             </span>
             <button type="button" className="link" onClick={() => onSelect(null)}>
@@ -792,7 +816,7 @@ export default function RiskNetwork({ symbols, correlation, reason, block, selec
           <span className="hint">
             {showUnitLines ? 'Lines show the average correlation between groups. ' : ''}
             {blockedUnitLines > 0
-              ? `${blockedUnitLines} ${blockedUnitLines === 1 ? 'line is' : 'lines are'} not drawn because the groups touch or another group is in the way. `
+              ? `${blockedUnitLines} ${blockedUnitLines === 1 ? 'line is' : 'lines are'} not drawn because the groups touch or another group or a label is in the way. `
               : ''}
             Select a holding to re-size
             every circle by its correlation with that holding; drag to move it.
@@ -857,32 +881,22 @@ export default function RiskNetwork({ symbols, correlation, reason, block, selec
             );
           })}
           <g className="links" aria-hidden="true">
-            {drawnUnits.map(({ l, s }) => {
-              return (
-                <line
-                  key={`${l.source.kind}:${l.source.id}|${l.target.kind}:${l.target.id}`}
-                  className={`link-line ${l.r < 0 ? 'neg' : 'pos'}`}
-                  x1={s.x1}
-                  y1={s.y1}
-                  x2={s.x2}
-                  y2={s.y2}
-                  strokeWidth={0.75 + 3 * Math.abs(l.r) ** 2}
-                />
-              );
-            })}
-            {drawnHolding.map(({ l, s }) => {
-              return (
-                <line
-                  key={`${l.source}|${l.target}`}
-                  className={`link-line hot ${l.r < 0 ? 'neg' : 'pos'}`}
-                  x1={s.x1}
-                  y1={s.y1}
-                  x2={s.x2}
-                  y2={s.y2}
-                  strokeWidth={0.75 + 3 * Math.abs(l.r) ** 2}
-                />
-              );
-            })}
+            {drawnUnits.map(({ l, s }) => (
+              <LinkShape
+                key={`${l.source.kind}:${l.source.id}|${l.target.kind}:${l.target.id}`}
+                className={`link-line ${l.r < 0 ? 'neg' : 'pos'}`}
+                s={s}
+                strokeWidth={lineWidth(l)}
+              />
+            ))}
+            {drawnHolding.map(({ l, s }) => (
+              <LinkShape
+                key={`${l.source}|${l.target}`}
+                className={`link-line hot ${l.r < 0 ? 'neg' : 'pos'}`}
+                s={s}
+                strokeWidth={lineWidth(l)}
+              />
+            ))}
           </g>
           {/* Labels are drawn last, above the lines, so a line never hides a name or value. */}
           <g className="net-labels" aria-hidden="true">
@@ -917,7 +931,7 @@ export default function RiskNetwork({ symbols, correlation, reason, block, selec
             })}
           </g>
           {cells.map((c) => {
-            const x = c.cx - Math.min(c.w, Math.max(labelWidth(c.title, 7.2), HEAD_MIN_W)) / 2;
+            const x = c.cx - Math.min(c.w, c.headW) / 2;
             const bx = x + 52;
             const wBar = c.weight * c.barScale;
             const sBar = Math.abs(c.share ?? 0) * c.barScale;
