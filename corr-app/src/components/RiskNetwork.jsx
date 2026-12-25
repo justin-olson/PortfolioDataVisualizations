@@ -78,11 +78,26 @@ const HALO = 4; // the selected holding's focus ring sits this far outside its c
 // correlation with holding `id`: area is proportional to |rho|, so the
 // selected holding (rho = 1 with itself) is drawn at full size as the
 // reference. A pair with no correlation is drawn at the minimum size.
+//
+// Every group ring must lie inside the chart. When a ring would be wider than the chart at the
+// natural sizes (a big group on a phone, or with a selection), every circle is shrunk by one common
+// factor, so area still encodes the same quantity everywhere, and the layout is redone: at most
+// SCALES.length tries, in a fixed order, and the first that fits is used.
+const SCALES = [1, 0.92, 0.85, 0.78, 0.7, 0.62, 0.55, 0.48];
 export function layout(net, width, focus = null) {
+  let result = null;
+  for (const scale of SCALES) {
+    result = layoutAt(net, width, focus, scale);
+    if (result.cells.every((c) => !c.group || c.bodyH <= width - 2)) break;
+  }
+  return result;
+}
+
+function layoutAt(net, width, focus, scale) {
   const byId = Object.fromEntries(net.nodes.map((n) => [n.id, n]));
   const sum = (ids, f) => ids.reduce((a, id) => a + f(byId[id]), 0);
   const maxAbs = Math.max(...net.nodes.map((n) => Math.abs(n.contribution)), 1e-12);
-  const rMax = Math.max(22, Math.min(46, width / 11));
+  const rMax = Math.max(22, Math.min(46, width / 11)) * scale;
   const radius = focus
     ? (id) => {
         if (id === focus.id) return rMax;
@@ -232,7 +247,7 @@ export function layout(net, width, focus = null) {
     }
     y += rh + GAP;
   }
-  return { nodes, cells, height: Math.max(120, y - GAP + 4) };
+  return { nodes, cells, scale, height: Math.max(120, y - GAP + 4) };
 }
 
 // Put dragged holdings back at their remembered spot in a fresh layout. A pin

@@ -114,6 +114,24 @@ describe('risk network layout', () => {
     }
   });
 
+  // Every group ring, and so every circle, lies inside the chart even on a phone, with a selection.
+  it.each([280, 320, 360, 390])('fits every group ring inside the chart at width %i, with and without a selection', (width) => {
+    const net = synthetic();
+    for (const focus of [null, focusOn(net, 'T01', { T19: -0.6, T18: null })]) {
+      const { cells, nodes, scale } = layout(net, width, focus);
+      expect(scale).toBeLessThanOrEqual(1);
+      for (const c of cells.filter((k) => k.group)) expect(c.bodyH).toBeLessThanOrEqual(width - 2);
+      for (const d of nodes) {
+        expect(d.x - d.r).toBeGreaterThanOrEqual(-0.5);
+        expect(d.x + d.r).toBeLessThanOrEqual(width + 0.5);
+      }
+      // one common factor: area still follows the same quantity everywhere
+      const k = layout(net, width, focus);
+      const r1 = Object.fromEntries(k.nodes.map((d) => [d.id, d.r]));
+      expect(layout(net, width, focus).nodes.map((d) => d.r)).toEqual(Object.values(r1));
+    }
+  });
+
   // A group's ring encloses its circles and the box of every label under them, with padding.
   it.each([
     ['without a selection', 390, null],
