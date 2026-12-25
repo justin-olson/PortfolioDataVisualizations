@@ -82,6 +82,7 @@ function inPageChecks() {
     fontSizes: [], minFont: null, smallTargets: [], shortMainActions: [],
     svgContrast: [], circleOverlaps: [],
     net: { lineText: [], haloTouch: [], wideLabelRing: [], ringClip: [] }, // network legibility
+    lines: { straight: 0, bent: 0 }, // link lines examined
   };
   const label = (el) => {
     const c = typeof el.className === 'string' ? el.className : el.className?.baseVal || '';
@@ -342,6 +343,7 @@ function inPageChecks() {
     };
     // The path actually drawn, straight or bent: sampled every 4 px along its length.
     for (const l of net.querySelectorAll('.links line, .links path')) {
+      if (l.tagName === 'path') res.lines.bent++; else res.lines.straight++;
       const m = l.getScreenCTM();
       const len = l.getTotalLength();
       const n = Math.max(2, Math.ceil(len / 4));
@@ -507,7 +509,7 @@ async function settle(page) {
 }
 
 // One measured snapshot: layout checks, axe, screenshot, console errors seen since the last one.
-async function capture(page, meta, { full = false, shot = null } = {}) {
+async function capture(page, meta, { full = false, shot = null, lines = null } = {}) {
   const dom = await page.evaluate(inPageChecks);
   const axe = await axeRun(page);
   const errors = unexpectedErrors(page);
@@ -526,11 +528,15 @@ async function capture(page, meta, { full = false, shot = null } = {}) {
     fail.push(`axe ${v.impact} ${v.id} (${v.n}): ${v.nodes.join(' | ')}`);
   }
   for (const e of errors.slice(0, 5)) fail.push(`console/page error: ${e.text.slice(0, 160)}`);
+  // The network checks must have had something to look at: a snapshot that should show lines (wide,
+  // with 7 or 20 holdings, or with a holding selected) and drew none would pass them vacuously.
+  const wantsLines = lines ?? (meta.state === 'selected' || (meta.state === 'analyzed' && meta.width >= 768 && [7, 20].includes(meta.holdings)));
+  if (wantsLines && dom.lines.straight + dom.lines.bent === 0) fail.push('network legibility: no link line was drawn, so none could be examined');
   if (meta.width === 360 && meta.state === 'analyzed' && dom.shareVisible !== true) {
     fail.push(dom.shareVisible === null ? 'no "Share of risk" cells found in the risk table at 360 px' : '"Share of risk" is not visible in the risk table at 360 px');
   }
   const snap = {
-    id, ...meta, file, fail, dom: { fontSizes: dom.fontSizes, minFont: dom.minFont, smallTargets: dom.smallTargets, shortMainActions: dom.shortMainActions, shareVisible: dom.shareVisible, net: dom.net },
+    id, ...meta, file, fail, dom: { fontSizes: dom.fontSizes, minFont: dom.minFont, smallTargets: dom.smallTargets, shortMainActions: dom.shortMainActions, shareVisible: dom.shareVisible, net: dom.net, lines: dom.lines },
     axeMinor: axe.filter((x) => !['serious', 'critical'].includes(x.impact)).map((x) => `${x.id} (${x.impact}, ${x.n})`),
   };
   snapshots.push(snap);
@@ -732,6 +738,35 @@ const DEFECTS = {
       net.querySelector('.links').appendChild(l);
     },
   },
+  nolines: {
+    // Every drawn link removed from a wide snapshot: the network checks would pass vacuously.
+    setup: 'wide',
+    lines: true,
+    expect: (s) => s.fail.some((f) => f.startsWith('network legibility: no link line was drawn')),
+    js: () => { for (const l of document.querySelectorAll('svg.network .links > *')) l.remove(); },
+  },
+  linepath: {
+    // A bent link whose straight chord clears the heading but whose curve runs through the middle of
+    // the Capital bar: only sampling the curve itself (not its ends) can see it. The chord is drawn
+    // too, as a straight line, and must not be flagged.
+    expect: (s) => s.fail.some((f) => f.startsWith('network legibility: curved line crosses')) && !s.fail.some((f) => f.startsWith('network legibility: line crosses')),
+    js: () => {
+      const net = document.querySelector('svg.network');
+      const bar = net.querySelector('.group-head rect');
+      const q = bar.getBBox();
+      const y0 = q.y - 20; // the bar sits 20 px under the heading's top
+      const x1 = q.x - 12; const x2 = q.x + 32; const ye = y0 + 46;
+      const add = (tag, attrs) => {
+        const e = document.createElementNS('http://www.w3.org/2000/svg', tag);
+        e.setAttribute('class', 'link-line hot pos');
+        e.setAttribute('stroke-width', 2);
+        for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+        net.querySelector('.links').appendChild(e);
+      };
+      add('path', { d: `M${x1},${ye} Q${(x1 + x2) / 2},${y0 + 1} ${x2},${ye}`, fill: 'none' });
+      add('line', { x1, y1: ye, x2, y2: ye });
+    },
+  },
   halo: {
     // Another circle just outside the selected holding's circle: close enough for its focus ring.
     setup: 'selected',
@@ -794,9 +829,10 @@ async function pageFor(defect) {
     await fillPortfolio(page, PORTFOLIOS[7]);
     await page.getByRole('button', { name: 'Analyze risk' }).click();
     await page.getByRole('alert').filter({ hasText: 'Cannot reach the analysis server' }).first().waitFor({ timeout: 30000 });
-    return { page, state: 'server-unreachable' };
+    return { page, state: 'server-unreachable', width: 360, holdings: 7 };
   }
-  const page = await newPage(360, 'light');
+  const width = defect.setup === 'wide' ? 1440 : 360;
+  const page = await newPage(width, 'light');
   await fillPortfolio(page, PORTFOLIOS[7]);
   await analyze(page);
   if (defect.setup === 'selected') {
@@ -804,17 +840,17 @@ async function pageFor(defect) {
     await page.keyboard.press('Enter');
     await settle(page);
   }
-  return { page, state: 'analyzed' };
+  return { page, state: 'analyzed', width, holdings: 7 };
 }
 
 async function selftest() {
   let missed = 0;
   for (const [name, d] of Object.entries(DEFECTS)) {
-    const { page } = await pageFor(d);
+    const { page, width } = await pageFor(d);
     await page.evaluate(d.js);
     await page.waitForTimeout(150);
     const before = failures.length;
-    const snap = await capture(page, { width: 360, theme: 'light', holdings: 7, state: `selftest-${name}` }, { shot: false });
+    const snap = await capture(page, { width, theme: 'light', holdings: 7, state: `selftest-${name}` }, { shot: false, lines: d.lines ?? false });
     const caught = d.expect(snap);
     console.log(`SELFTEST ${name}: ${caught ? 'caught (the run would exit 1)' : 'MISSED'}`);
     if (!caught) missed++;
@@ -867,9 +903,15 @@ function writeSummary(elapsedS) {
   const stateOk = (n) => snapshots.some((s) => s.state === n) && failing((s) => s.state === n).length === 0 && !notReached(n);
   const net = { lineText: 0, haloTouch: 0, wideLabelRing: 0, ringClip: 0 };
   const netWorst = [];
+  const examined = { straight: 0, bent: 0, shots: 0 };
+  let vacuous = 0;
   for (const s of snapshots) {
     if (!s.dom.net) continue;
     for (const k of Object.keys(net)) net[k] += s.dom.net[k].length;
+    if (s.dom.lines.straight + s.dom.lines.bent > 0) examined.shots += 1;
+    examined.straight += s.dom.lines.straight;
+    examined.bent += s.dom.lines.bent;
+    if (s.fail.some((f) => f.startsWith('network legibility: no link line'))) vacuous += 1;
     if (s.dom.net.lineText.length) netWorst.push({ id: s.id, n: s.dom.net.lineText.length, ex: s.dom.net.lineText.slice(0, 2).join('; ') });
   }
   netWorst.sort((a, b) => b.n - a.n);
@@ -886,7 +928,7 @@ function writeSummary(elapsedS) {
   lines.push(`| 2.2 At most six text sizes, none under 12 px | ${report(perPageMax <= 6 && minFont >= 12)} | ${sizeList.length} distinct sizes across all screens (${sizeList.join(', ')} px), at most ${perPageMax} on one screen; smallest ${Number.isFinite(minFont) ? minFont : 'n/a'} px |`);
   lines.push(`| 5.3 Tap targets 24x24, main actions 44 px tall on phones | ${report(small.size === 0 && short.size === 0)} | ${small.size} control kinds under 24x24${small.size ? ': ' + [...small.keys()].slice(0, 6).join('; ') : ''}; main actions under 44 px at phone widths: ${short.size ? [...short.keys()].join('; ') : 'none'} |`);
   lines.push(`| 1.5 Reload keeps the portfolio | ${reload.kept === null ? 'report: not run' : report(reload.kept)} | ${reload.kept === null ? 'not run' : reload.kept ? 'kept' : 'NOT kept'}: ${reload.detail}${stepNote('1.5')} |`);
-  lines.push(`| Network legibility (adjacent to 2.6 and 5.2) | ${status(net.lineText + net.haloTouch + net.wideLabelRing + net.ringClip === 0 && !snapshots.some((s) => s.fail.some((f) => f.startsWith('overlapping circles'))))} | failing check. Drawn link lines (straight or bent, sampled along their length) crossing text or group-heading bars: ${net.lineText} across ${netWorst.length} snapshots; selection halo touching another circle: ${net.haloTouch}; labels reaching the group ring: ${net.wideLabelRing}; rings or circles cut off by the chart edge: ${net.ringClip}; circles overlapping each other: ${snapshots.filter((s) => s.fail.some((f) => f.startsWith('overlapping circles'))).length} snapshots.${netWorst.length ? ` Worst: ${netWorst.slice(0, 3).map((w) => `${w.id} ${w.n} (${w.ex})`).join(' ; ')}.` : ''} |`);
+  lines.push(`| Network legibility (adjacent to 2.6 and 5.2) | ${status(net.lineText + net.haloTouch + net.wideLabelRing + net.ringClip === 0 && vacuous === 0 && examined.straight + examined.bent > 0 && !snapshots.some((s) => s.fail.some((f) => f.startsWith('overlapping circles'))))} | failing check. Link lines examined: ${examined.straight} straight and ${examined.bent} bent, across ${examined.shots} snapshots (${vacuous} snapshots that should show lines drew none). Drawn link lines (straight or bent, sampled along their length) crossing text or group-heading bars: ${net.lineText} across ${netWorst.length} snapshots; selection halo touching another circle: ${net.haloTouch}; labels reaching the group ring: ${net.wideLabelRing}; rings or circles cut off by the chart edge: ${net.ringClip}; circles overlapping each other: ${snapshots.filter((s) => s.fail.some((f) => f.startsWith('overlapping circles'))).length} snapshots.${netWorst.length ? ` Worst: ${netWorst.slice(0, 3).map((w) => `${w.id} ${w.n} (${w.ex})`).join(' ; ')}.` : ''} |`);
   lines.push(`| 4.1 Empty, loading, error, out-of-date states | ${status(['empty', 'loading', 'server-unreachable', 'ticker-errors', 'out-of-date'].every(stateOk) && tagged('4.1').length === 0)} | each confirmed reached, then clean: ${['empty', 'loading', 'server-unreachable', 'ticker-errors', 'out-of-date'].map((n) => `${n}${stateOk(n) ? '' : ' (missing or failing)'}`).join(', ')}. The design itself is judged from the screenshots.${stepNote('4.1')} |`);
   lines.push(`| 4.5 Real-browser main path | ${status(['analyzed', 'out-of-date', 'what-if', 'after-reload'].every((n) => snapshots.some((s) => s.state === n)) && failures.length === 0)} | enter, analyze, out-of-date, what-if, reload ran in Chrome${stepNote('4.5')} |`, '');
   lines.push('## Coverage', '');
@@ -916,10 +958,10 @@ try {
     if (INJECT === 'unreached') await unreachedStep();
     else if (!d) throw new Error(`unknown --inject=${INJECT}; use ${[...Object.keys(DEFECTS), 'unreached'].join(', ')}`);
     else {
-      const { page, state } = await pageFor(d);
+      const { page, state, width, holdings } = await pageFor(d);
       await page.evaluate(d.js);
       await page.waitForTimeout(150);
-      await capture(page, { width: 360, theme: 'light', holdings: 7, state }, { full: true });
+      await capture(page, { width, theme: 'light', holdings, state }, { full: true, lines: d.lines });
     }
   } else if (QUICK) {
     await step('360-light-7h', () => analyzedMatrix(360, 'light', 7, { extras: true }), '5.1');
@@ -928,8 +970,10 @@ try {
     // Full matrix of the analyzed state: every width x theme x portfolio size (18 runs). Selected
     // holding, and the other states, on two contrasting configurations to keep the run short.
     for (const width of WIDTHS) for (const theme of THEMES) for (const holdings of [1, 7, 20]) {
-      const extras = (width === 360 && theme === 'light') || (width === 1440 && theme === 'dark');
-      await step(`${width}-${theme}-${holdings}h`, () => analyzedMatrix(width, theme, holdings, { extras: extras && holdings !== 1 }), '5.1');
+      // A holding is selected on 360 light, 1440 dark, and (the most crowded width) 768 light with 20.
+      const extras = ((width === 360 && theme === 'light') || (width === 1440 && theme === 'dark')) && holdings !== 1
+        || (width === 768 && theme === 'light' && holdings === 20);
+      await step(`${width}-${theme}-${holdings}h`, () => analyzedMatrix(width, theme, holdings, { extras }), '5.1');
     }
     await stateScenarios(360, 'light');
     await stateScenarios(1440, 'dark');
