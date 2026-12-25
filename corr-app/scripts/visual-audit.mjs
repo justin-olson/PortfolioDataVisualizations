@@ -81,7 +81,7 @@ function inPageChecks() {
     docOverflow: null, offscreen: [], clipped: [], overlaps: [], shareVisible: null,
     fontSizes: [], minFont: null, smallTargets: [], shortMainActions: [],
     svgContrast: [], circleOverlaps: [],
-    net: { lineText: [], haloTouch: [], wideLabelRing: [] }, // report-only network legibility
+    net: { lineText: [], haloTouch: [], wideLabelRing: [], ringClip: [] }, // network legibility
   };
   const label = (el) => {
     const c = typeof el.className === 'string' ? el.className : el.className?.baseVal || '';
@@ -359,6 +359,16 @@ function inPageChecks() {
       const d = Math.hypot(a.cx - b.cx, a.cy - b.cy);
       if (d < a.r + 4 + b.r + 0.5 && d >= a.r + b.r - 0.5) res.net.haloTouch.push(`${a.id} halo touches ${b.id}`);
     }
+    // a group ring or a holding circle cut off by the edge of the chart (1 px for strokes)
+    const sb = net.getBoundingClientRect();
+    for (const c of net.querySelectorAll('circle.group-ring, circle.mark')) {
+      if (c.closest('.net-legend')) continue;
+      const q = c.getBoundingClientRect();
+      if (q.left < sb.left - 1 || q.right > sb.right + 1 || q.top < sb.top - 1 || q.bottom > sb.bottom + 1) {
+        const id = c.classList.contains('mark') ? (c.closest('g')?.getAttribute('aria-label') || '').split(',')[0] : 'group ring';
+        res.net.ringClip.push(`${id} runs ${Math.round(Math.max(sb.left - q.left, q.right - sb.right, sb.top - q.top, q.bottom - sb.bottom))} px past the chart edge`);
+      }
+    }
     // a label (name or value) that is not inside its circle and reaches the group ring
     const rings = [...net.querySelectorAll('circle.group-ring')].map((c) => { const q = c.getBoundingClientRect(); return { cx: q.left + q.width / 2, cy: q.top + q.height / 2, r: q.width / 2 }; });
     [...net.querySelectorAll('.net-labels .net-label')].forEach((g, i) => {
@@ -511,7 +521,7 @@ async function capture(page, meta, { full = false, shot = null } = {}) {
   for (const o of dom.overlaps.slice(0, 5)) fail.push(`overlapping text: ${o}`);
   for (const o of dom.svgContrast.slice(0, 5)) fail.push(`low-contrast svg text: ${o}`);
   for (const o of dom.circleOverlaps.slice(0, 5)) fail.push(`overlapping circles: ${o}`);
-  for (const k of ['lineText', 'haloTouch', 'wideLabelRing']) for (const o of dom.net[k].slice(0, 5)) fail.push(`network legibility: ${o}`);
+  for (const k of ['lineText', 'haloTouch', 'wideLabelRing', 'ringClip']) for (const o of dom.net[k].slice(0, 5)) fail.push(`network legibility: ${o}`);
   for (const v of axe.filter((x) => ['serious', 'critical'].includes(x.impact))) {
     fail.push(`axe ${v.impact} ${v.id} (${v.n}): ${v.nodes.join(' | ')}`);
   }
@@ -754,6 +764,14 @@ const DEFECTS = {
       ring.setAttribute('r', far - 2);
     },
   },
+  ringclip: {
+    // A group ring pushed out past the left edge of the chart.
+    expect: (s) => s.fail.some((f) => f.startsWith('network legibility') && f.includes('past the chart edge')),
+    js: () => {
+      const ring = document.querySelector('svg.network circle.group-ring');
+      ring.setAttribute('cx', Number(ring.getAttribute('r')) - 30);
+    },
+  },
   strokebackdrop: {
     // Text over a stroke-only shape (fill none): its colour is the stroke's, and it must be counted.
     expect: (s) => s.fail.some((f) => f.startsWith('low-contrast svg text')),
@@ -847,7 +865,7 @@ function writeSummary(elapsedS) {
   const states = [...new Set(snapshots.map((s) => s.state))];
   const notReached = (n) => failures.some((f) => f.includes('state not reached') && f.includes(n));
   const stateOk = (n) => snapshots.some((s) => s.state === n) && failing((s) => s.state === n).length === 0 && !notReached(n);
-  const net = { lineText: 0, haloTouch: 0, wideLabelRing: 0 };
+  const net = { lineText: 0, haloTouch: 0, wideLabelRing: 0, ringClip: 0 };
   const netWorst = [];
   for (const s of snapshots) {
     if (!s.dom.net) continue;
@@ -868,7 +886,7 @@ function writeSummary(elapsedS) {
   lines.push(`| 2.2 At most six text sizes, none under 12 px | ${report(perPageMax <= 6 && minFont >= 12)} | ${sizeList.length} distinct sizes across all screens (${sizeList.join(', ')} px), at most ${perPageMax} on one screen; smallest ${Number.isFinite(minFont) ? minFont : 'n/a'} px |`);
   lines.push(`| 5.3 Tap targets 24x24, main actions 44 px tall on phones | ${report(small.size === 0 && short.size === 0)} | ${small.size} control kinds under 24x24${small.size ? ': ' + [...small.keys()].slice(0, 6).join('; ') : ''}; main actions under 44 px at phone widths: ${short.size ? [...short.keys()].join('; ') : 'none'} |`);
   lines.push(`| 1.5 Reload keeps the portfolio | ${reload.kept === null ? 'report: not run' : report(reload.kept)} | ${reload.kept === null ? 'not run' : reload.kept ? 'kept' : 'NOT kept'}: ${reload.detail}${stepNote('1.5')} |`);
-  lines.push(`| Network legibility (adjacent to 2.6 and 5.2) | ${status(net.lineText + net.haloTouch + net.wideLabelRing === 0 && !snapshots.some((s) => s.fail.some((f) => f.startsWith('overlapping circles'))))} | failing check. Drawn link lines (straight or bent, sampled along their length) crossing text or group-heading bars: ${net.lineText} across ${netWorst.length} snapshots; selection halo touching another circle: ${net.haloTouch}; labels reaching the group ring: ${net.wideLabelRing}; circles overlapping each other: ${snapshots.filter((s) => s.fail.some((f) => f.startsWith('overlapping circles'))).length} snapshots.${netWorst.length ? ` Worst: ${netWorst.slice(0, 3).map((w) => `${w.id} ${w.n} (${w.ex})`).join(' ; ')}.` : ''} |`);
+  lines.push(`| Network legibility (adjacent to 2.6 and 5.2) | ${status(net.lineText + net.haloTouch + net.wideLabelRing + net.ringClip === 0 && !snapshots.some((s) => s.fail.some((f) => f.startsWith('overlapping circles'))))} | failing check. Drawn link lines (straight or bent, sampled along their length) crossing text or group-heading bars: ${net.lineText} across ${netWorst.length} snapshots; selection halo touching another circle: ${net.haloTouch}; labels reaching the group ring: ${net.wideLabelRing}; rings or circles cut off by the chart edge: ${net.ringClip}; circles overlapping each other: ${snapshots.filter((s) => s.fail.some((f) => f.startsWith('overlapping circles'))).length} snapshots.${netWorst.length ? ` Worst: ${netWorst.slice(0, 3).map((w) => `${w.id} ${w.n} (${w.ex})`).join(' ; ')}.` : ''} |`);
   lines.push(`| 4.1 Empty, loading, error, out-of-date states | ${status(['empty', 'loading', 'server-unreachable', 'ticker-errors', 'out-of-date'].every(stateOk) && tagged('4.1').length === 0)} | each confirmed reached, then clean: ${['empty', 'loading', 'server-unreachable', 'ticker-errors', 'out-of-date'].map((n) => `${n}${stateOk(n) ? '' : ' (missing or failing)'}`).join(', ')}. The design itself is judged from the screenshots.${stepNote('4.1')} |`);
   lines.push(`| 4.5 Real-browser main path | ${status(['analyzed', 'out-of-date', 'what-if', 'after-reload'].every((n) => snapshots.some((s) => s.state === n)) && failures.length === 0)} | enter, analyze, out-of-date, what-if, reload ran in Chrome${stepNote('4.5')} |`, '');
   lines.push('## Coverage', '');

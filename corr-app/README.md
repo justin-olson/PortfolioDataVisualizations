@@ -93,8 +93,8 @@ text below 4.5:1 (3:1 for large text) against what is drawn behind it (axe skips
 axe violations of impact serious or critical (wcag2a, wcag2aa, wcag21aa, wcag22aa), "Share of risk"
 cells missing or not visible at 360 px, and network legibility: a drawn link line (straight or
 bent, sampled along its length) crossing any text in the chart or a group heading's bars, the
-selected holding's focus ring touching another circle, a label reaching its group ring, or two
-circles overlapping. Each state the audit photographs (selected, out of date, loading, errors,
+selected holding's focus ring touching another circle, a label reaching its group ring, a group ring
+or circle cut off by the edge of the chart, or two circles overlapping. Each state the audit photographs (selected, out of date, loading, errors,
 what-if, reload) must really be reached, or the run fails; that failure begins with the standard
 row it affects, for example "[4.1]", and the row shows it in `summary.md`. Text over a shape with
 no fill is checked against the shape's stroke colour. Console errors fail everywhere except the browser's own failure
@@ -111,10 +111,10 @@ added it is printed in `summary.md`.
 `-- --selftest` injects known defects (wide element, overlapping text, clipped text, nested clipped
 text, clipped SVG text, low-contrast SVG text, text over a stroke-only shape, overlapping circles, a
 link line through a heading's bars, a selection halo touching a circle, a label reaching its group
-ring, an application console error in the server-unreachable state, an unnamed button) and a step
+ring, a group ring pushed past the chart edge, an application console error in the server-unreachable state, an unnamed button) and a step
 that cannot reach its state, and exits 1 unless each is caught; `-- --inject=<name>` runs one of
 them as a normal run, which must exit 1 (`wide`, `overlap`, `clipped`, `nestedclip`, `svgclip`,
-`lowcontrast`, `strokebackdrop`, `circles`, `linetext`, `halo`, `labelring`, `consoleerror`,
+`lowcontrast`, `strokebackdrop`, `circles`, `linetext`, `halo`, `labelring`, `ringclip`, `consoleerror`,
 `noname`, `unreached`).
 
 Output goes to `corr-app/visual-audit-output/` (git-ignored): one PNG per snapshot,
