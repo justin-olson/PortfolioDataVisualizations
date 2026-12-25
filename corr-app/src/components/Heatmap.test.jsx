@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
-import Heatmap, { inkFor } from './Heatmap.jsx';
+import { color as d3color, interpolateLab, piecewise } from 'd3';
+import Heatmap, { inkFor, STOPS } from './Heatmap.jsx';
 import RiskTable from './RiskTable.jsx';
 import fixtures from '../test/fixtures/demo-responses.json';
 
@@ -129,6 +130,20 @@ describe('heatmap cell ink', () => {
         const a = lum(fill);
         const b = lum(inkFor(fill, scheme));
         expect((Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05)).toBeGreaterThanOrEqual(4.5);
+      }
+    }
+  });
+
+  it("reaches 4.5:1 on every fill of the heatmap's own colour scale, from -1 to +1 in steps of 0.01", () => {
+    for (const scheme of ['light', 'dark']) {
+      const color = piecewise(interpolateLab, STOPS[scheme]);
+      for (let k = -100; k <= 100; k++) {
+        const r = k / 100; // k = 0 is the gray midpoint
+        const fill = d3color(color((r + 1) / 2)).formatHex();
+        const a = lum(fill);
+        const b = lum(inkFor(fill, scheme));
+        const ratio = (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+        expect(ratio, `${scheme} r=${r} fill ${fill}`).toBeGreaterThanOrEqual(4.5);
       }
     }
   });

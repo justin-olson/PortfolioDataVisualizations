@@ -5,7 +5,7 @@ import { useOverflowCue } from '../useOverflowCue.js';
 
 // Fixed diverging scale from -1 to +1: blue for negative, neutral gray at 0,
 // red for positive. The scale never rescales to the data.
-const STOPS = {
+export const STOPS = {
   light: ['#1757ac', '#efefef', '#b8292a'],
   dark: ['#519ced', '#383838', '#eb6263'],
 };
