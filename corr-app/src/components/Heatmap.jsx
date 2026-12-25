@@ -35,10 +35,15 @@ function luminance(hex) {
 }
 const contrast = (a, b) => (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
 
-// Pick white or the theme's ink, whichever contrasts more with the fill.
-function inkFor(fill, scheme) {
+// Pick white or the theme's ink, whichever contrasts more with the fill. In the mid-tones neither
+// reaches 4.5:1 (the audit measured 4.46:1 on one cell), so fall back to pure black or white.
+export function inkFor(fill, scheme) {
   const l = luminance(fill);
-  return contrast(l, 1) >= contrast(l, luminance(INK[scheme])) ? '#ffffff' : INK[scheme];
+  const cWhite = contrast(l, 1);
+  const cInk = contrast(l, luminance(INK[scheme]));
+  const best = cWhite >= cInk ? ['#ffffff', cWhite] : [INK[scheme], cInk];
+  if (best[1] >= 4.5) return best[0];
+  return cWhite >= contrast(l, 0) ? '#ffffff' : '#000000';
 }
 
 const fmtR = (r) => (r === null ? 'n/a' : r.toFixed(2).replace('-', '\u2212'));

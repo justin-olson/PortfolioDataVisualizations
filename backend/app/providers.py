@@ -128,6 +128,27 @@ _FIXTURE_SPECS: dict[str, tuple[str, float, tuple[float, float, float]]] = {
     "DEMO-SMALL": ("Synthetic small volatile stock", 0.60, (0.45, 0.10, 0.0)),
 }
 
+# More usable synthetic names, so demo portfolios of 7 and 20 holdings exist. Loadings are on
+# (market, tech, rates, energy, defensive); the first three reuse the shared factors above, the
+# last two come from the separate generator below. Clusters: tech, rate-sensitive, defensive,
+# energy and commodity, and two near-independent names (DEMO-MACRO is a mild hedge against equities).
+_EXTRA_SPECS: dict[str, tuple[str, float, tuple[float, float, float, float, float]]] = {
+    "DEMO-CLOUD": ("Synthetic cloud software stock", 0.28, (0.60, 0.70, 0.0, 0.0, 0.0)),
+    "DEMO-CHIPS": ("Synthetic semiconductor stock", 0.38, (0.55, 0.75, 0.0, 0.0, 0.0)),
+    "DEMO-APPS": ("Synthetic consumer apps stock", 0.32, (0.60, 0.65, 0.0, 0.0, 0.1)),
+    "DEMO-UTIL": ("Synthetic utilities fund", 0.14, (0.30, 0.0, 0.55, 0.0, 0.30)),
+    "DEMO-REIT": ("Synthetic real estate fund", 0.20, (0.45, 0.0, 0.60, 0.0, 0.0)),
+    "DEMO-LONGBOND": ("Synthetic long-term bond fund", 0.12, (-0.20, 0.0, 0.95, 0.0, 0.0)),
+    "DEMO-STAPLE": ("Synthetic consumer staples fund", 0.12, (0.35, 0.0, 0.10, 0.0, 0.60)),
+    "DEMO-HEALTH": ("Synthetic health care fund", 0.15, (0.40, 0.05, 0.0, 0.0, 0.60)),
+    "DEMO-TELCO": ("Synthetic telecom stock", 0.13, (0.30, 0.0, 0.20, 0.0, 0.50)),
+    "DEMO-OIL": ("Synthetic oil producer stock", 0.35, (0.40, 0.0, 0.0, 0.80, 0.0)),
+    "DEMO-MINER": ("Synthetic metals miner stock", 0.33, (0.45, 0.0, 0.10, 0.70, 0.0)),
+    "DEMO-GRAIN": ("Synthetic grain commodity fund", 0.22, (0.0, 0.0, 0.0, 0.50, 0.0)),
+    "DEMO-CAT": ("Synthetic catastrophe bond fund", 0.10, (0.05, 0.0, 0.0, 0.0, 0.0)),
+    "DEMO-MACRO": ("Synthetic macro hedge fund", 0.09, (-0.40, 0.0, 0.20, 0.0, 0.0)),
+}
+
 
 def _fixture_prices() -> dict[str, pd.Series]:
     rng = np.random.default_rng(FIXTURE_SEED)
@@ -149,12 +170,26 @@ def _fixture_prices() -> dict[str, pd.Series]:
     )
     # A non-USD instrument with otherwise valid history.
     out["DEMO-EURO"] = out["DEMO-BROAD"] * 0.9
+    # Added later: they use their own generator, so every series above is unchanged. They share the
+    # market/tech/rates factors drawn above and add two factors of their own.
+    rng2 = np.random.default_rng([FIXTURE_SEED, 1])
+    factors5 = np.hstack([factors, rng2.standard_normal((t, 2))])
+    for sym, (_, vol, load) in _EXTRA_SPECS.items():
+        load_arr = np.array(load)
+        idio = np.sqrt(max(1.0 - float(load_arr @ load_arr), 0.05))
+        z = factors5 @ load_arr + idio * rng2.standard_normal(t)
+        daily = vol / np.sqrt(252) * z / np.sqrt(float(load_arr @ load_arr) + idio**2)
+        prices = 100.0 * np.concatenate([[1.0], np.cumprod(1.0 + daily)])
+        out[sym] = pd.Series(prices, index=pd.to_datetime(sessions))
     return out
 
 
 _FIXTURE_INFO = {
     # Synthetic instruments are in scope by construction: declared explicitly.
-    **{s: SecurityInfo(s, spec[0], "USD", "ETF", "DEMO", us_listed=True) for s, spec in _FIXTURE_SPECS.items()},
+    **{
+        s: SecurityInfo(s, spec[0], "USD", "ETF", "DEMO", us_listed=True)
+        for s, spec in {**_FIXTURE_SPECS, **_EXTRA_SPECS}.items()
+    },
     "DEMO-NEWFUND": SecurityInfo("DEMO-NEWFUND", "Synthetic recently listed fund", "USD", "ETF", "DEMO",
                                  us_listed=True),
     "DEMO-EURO": SecurityInfo("DEMO-EURO", "Synthetic euro-denominated fund", "EUR", "ETF", "DEMO",

@@ -99,7 +99,7 @@ Personal-use adapter; review Yahoo's terms before any redistribution or hosting.
 
 ## Fixture symbols
 
-`DEMO-BROAD`, `DEMO-TECHA`, `DEMO-TECHB`, `DEMO-BOND`, `DEMO-GOLD`, `DEMO-SMALL` have full history. `DEMO-NEWFUND` (about 60 sessions) and `DEMO-EURO` (EUR-priced) exist to exercise the insufficient-history and unsupported-currency errors. The fixture is pinned to an as-of of 2026-12-18 18:00 ET.
+`DEMO-BROAD`, `DEMO-TECHA`, `DEMO-TECHB`, `DEMO-BOND`, `DEMO-GOLD`, `DEMO-SMALL` have full history, and so do 14 more (`DEMO-CLOUD`, `DEMO-CHIPS`, `DEMO-APPS`, `DEMO-UTIL`, `DEMO-REIT`, `DEMO-LONGBOND`, `DEMO-STAPLE`, `DEMO-HEALTH`, `DEMO-TELCO`, `DEMO-OIL`, `DEMO-MINER`, `DEMO-GRAIN`, `DEMO-CAT`, `DEMO-MACRO`: tech, rate-sensitive, defensive, energy and near-independent names, drawn from a separate generator so the original six never change). That makes 20 usable symbols. `DEMO-NEWFUND` (about 60 sessions) and `DEMO-EURO` (EUR-priced) exist to exercise the insufficient-history and unsupported-currency errors. The fixture is pinned to an as-of of 2026-12-18 18:00 ET.
 
 ## Policy choices made in milestone 1 (please review)
 

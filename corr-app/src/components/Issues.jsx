@@ -11,7 +11,7 @@ export default function Issues({ error, onRemove }) {
   const removable = error.removable || [];
   return (
     <section className="panel issues" role="alert" aria-labelledby="issues-h">
-      <h2 id="issues-h">{issues.length ? error.message : 'Holdings removed'}</h2>
+      <h2 id="issues-h">{issues.length || !error.note ? error.message : 'Holdings removed'}</h2>
       {error.note && <p className="note">{error.note}</p>}
       {issues.length > 0 && (
         <ul>

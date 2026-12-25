@@ -7,7 +7,8 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "test": "vitest run"
+    "test": "vitest run",
+    "audit:visual": "node scripts/visual-audit.mjs"
   },
   "dependencies": {
     "d3": "7.9.0",
@@ -20,7 +21,9 @@
     "@testing-library/react": "16.3.3",
     "@testing-library/user-event": "14.6.15",
     "@vitejs/plugin-react": "6.3.1",
+    "axe-core": "4.14.1",
     "jsdom": "31.3.0",
+    "playwright-core": "1.66.1",
     "vite": "8.4.4",
     "vitest": "5.1.2"
   },

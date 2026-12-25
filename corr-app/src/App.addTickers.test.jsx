@@ -617,3 +617,22 @@ describe('a lookup that resolves late', () => {
     expect(screen.getByLabelText('Ticker to add to the scenario')).toHaveValue('');
   });
 });
+
+describe('analysis failure without a failing holding', () => {
+  it('shows the failure message as the panel heading, not "Holdings removed"', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url) => {
+        if (url === '/api/health') return jsonResponse(200, { ...fixtures.health, default_source: 'demo' });
+        if (url.startsWith('/api/securities/lookup')) return jsonResponse(200, { valid: true, name: 'x', issues: [] });
+        return Promise.reject(new Error('Cannot reach the analysis server. Is the backend running on port 8000?'));
+      }),
+    );
+    render(<App />);
+    await waitFor(() => expect(screen.getByLabelText('Demo (synthetic)')).toBeChecked());
+    fireEvent.click(screen.getByText('Load example'));
+    fireEvent.click(screen.getByRole('button', { name: 'Analyze risk' }));
+    expect(await screen.findByRole('heading', { name: /Cannot reach the analysis server/ })).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: 'Holdings removed' })).not.toBeInTheDocument();
+  });
+});

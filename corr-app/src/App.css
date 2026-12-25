@@ -846,8 +846,13 @@ thead th {
   transition: opacity 0.15s;
 }
 
+/* Out of date: dim the graphics and dash the borders, but keep text at full contrast (WCAG 1.4.3). */
 .results.is-stale > .panel:not(.summary) {
-  opacity: 0.55;
+  border-style: dashed;
+}
+
+.results.is-stale > .panel:not(.summary) :is(.bars, .network .mark, .network .group-ring, .network .link-line) {
+  opacity: 0.45;
 }
 
 .results-anchor {
@@ -1158,6 +1163,14 @@ thead th {
 .net-label.cneg .link-value.inside,
 .net-label.cna .node-label.inside,
 .net-label.cna .link-value.inside {
+  fill: var(--text-primary);
+}
+
+/* Out of date: the circles are dimmed to 0.45, so a label's own ink (white or near-black, chosen for a
+   full-strength circle) no longer contrasts with what is behind it. Use the page text colour, which
+   contrasts with the page and, in the dimmed circle's blend with it, in both themes. */
+.results.is-stale .network .net-label .node-label.inside,
+.results.is-stale .network .net-label .link-value.inside {
   fill: var(--text-primary);
 }
 

@@ -1,0 +1,71 @@
+name: visual-audit
+on:
+  pull_request:
+    paths: ["corr-app/**", "backend/**", ".github/workflows/visual-audit.yml"]
+  push:
+    branches: [master]
+    paths: ["corr-app/**", "backend/**", ".github/workflows/visual-audit.yml"]
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version-file: backend/.python-version
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: corr-app/package-lock.json
+      - name: Install backend requirements
+        working-directory: backend
+        run: pip install -r requirements.txt
+      - name: Start the backend on synthetic fixture data (no market data, no outside network)
+        working-directory: backend
+        env:
+          PRE_PROVIDER: fixture
+        run: |
+          nohup python -m uvicorn app.main:app --host 127.0.0.1 --port 8000 > "$RUNNER_TEMP/backend.log" 2>&1 &
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8000/api/health > /dev/null; then echo "backend up"; exit 0; fi
+            sleep 1
+          done
+          echo "backend did not start"; cat "$RUNNER_TEMP/backend.log"; exit 1
+      - name: Install and build the web app
+        working-directory: corr-app
+        run: |
+          npm ci
+          npm run build
+      - name: Serve the build (vite preview proxies /api to the backend)
+        working-directory: corr-app
+        env:
+          PRE_API_URL: http://127.0.0.1:8000
+        run: |
+          nohup npx vite preview --host 127.0.0.1 --port 4173 --strictPort > "$RUNNER_TEMP/preview.log" 2>&1 &
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:4173/api/health > /dev/null; then echo "preview up"; exit 0; fi
+            sleep 1
+          done
+          echo "preview did not start"; cat "$RUNNER_TEMP/preview.log"; exit 1
+      - name: Visual audit
+        working-directory: corr-app
+        run: npm run audit:visual
+      - name: Append the summary to the job page
+        if: always()
+        run: |
+          if [ -f corr-app/visual-audit-output/summary.md ]; then
+            cat corr-app/visual-audit-output/summary.md >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "The audit did not produce a summary." >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Upload screenshots and report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: visual-audit-output
+          path: corr-app/visual-audit-output
+          if-no-files-found: warn
